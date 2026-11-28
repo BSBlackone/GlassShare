@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src ws: wss:; media-src 'self' blob: mediastream:">
+<title>GlassShare</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<!-- háttér effektek -->
+<div class="aurora" aria-hidden="true">
+  <span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span><span class="blob b4"></span>
+</div>
+<canvas id="particles" aria-hidden="true"></canvas>
+<div class="noise" aria-hidden="true"></div>
+<div class="cursor-glow" id="cursorGlow" aria-hidden="true"></div>
+
+<!-- címsor -->
+<header class="titlebar">
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/><path d="M8 21h8M12 17v4"/><path class="logo-wave" d="M8 11c1.2-1.6 2.4-1.6 4 0s2.8 1.6 4 0"/></svg></div>
+    <span>Glass<b>Share</b></span>
+  </div>
+  <div class="server-pill" id="serverPill" title="Jelzőszerver állapota"><i></i><span>Kapcsolódás…</span></div>
+  <div class="win-ctrl">
+    <button data-win="min" title="Kis méret"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+    <button data-win="max" title="Teljes méret"><svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg></button>
+    <button data-win="close" class="close" title="Bezárás"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="sidebar glass">
+    <button class="nav-btn active" data-view="home" title="Kezdőlap"><svg viewBox="0 0 24 24"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/></svg><span>Kezdőlap</span></button>
+    <button class="nav-btn" data-view="settings" title="Beállítások"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg><span>Beállítások</span></button>
+    <div class="nav-indicator"></div>
+  </nav>
+
+  <main class="views">
+    <!-- KEZDŐLAP -->
+    <section class="view active" id="view-home">
+      <div class="hero">
+        <h1 class="reveal">Oszd meg a képernyőd <span class="grad-text">bárhová</span>.</h1>
+        <p class="reveal" style="--d:.08s">Valós idejű kép és hang, közvetlen titkosított kapcsolaton – a világ bármely pontjára.</p>
+      </div>
+
+      <div class="cards">
+        <!-- Ez a gép -->
+        <article class="card glass tilt reveal" style="--d:.15s">
+          <div class="card-shine"></div>
+          <div class="card-head">
+            <div class="chip"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg>Ez a gép</div>
+            <div class="live-badge hidden" id="liveBadge"><i></i>ÉLŐ · <span id="viewerCount">0</span> néző</div>
+          </div>
+          <label class="label">A te azonosítód</label>
+          <div class="my-id" id="myId" title="Kattints a másoláshoz">
+            <span class="digits" id="myIdDigits">— — —</span>
+            <button class="icon-btn" id="copyId" title="Másolás"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>
+          </div>
+          <p class="hint">Add meg ezt a számot annak, akinek meg szeretnéd mutatni a képernyődet. Minden kapcsolódást neked kell jóváhagynod.</p>
+
+          <div class="source-row">
+            <button class="source-btn" id="pickSource">
+              <div class="source-thumb" id="sourceThumb"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg></div>
+              <div class="source-meta"><small>Megosztott forrás</small><b id="sourceName">Elsődleges képernyő</b></div>
+              <svg class="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
+          </div>
+          <div class="toggles">
+            <label class="switch"><input type="checkbox" id="shareAudio" checked><span class="track"><span class="knob"></span></span><span class="sw-label"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>Rendszerhang megosztása</span></label>
+          </div>
+
+          <div class="host-live hidden" id="hostLive">
+            <video id="localPreview" muted playsinline autoplay></video>
+            <div class="host-stats" id="hostStats"></div>
+            <button class="btn danger" id="stopShare"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Megosztás leállítása</button>
+          </div>
+        </article>
+
+        <!-- Távoli gép -->
+        <article class="card glass tilt reveal" style="--d:.22s">
+          <div class="card-shine"></div>
+          <div class="card-head">
+            <div class="chip"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Távoli gép</div>
+          </div>
+          <label class="label" for="remoteId">Partner azonosítója</label>
+          <div class="id-input-wrap">
+            <input id="remoteId" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="123 456 789" maxlength="11">
+            <div class="input-glow"></div>
+          </div>
+          <button class="btn primary big" id="connectBtn"><span class="btn-label">Kapcsolódás</span><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+
+          <div class="recent">
+            <div class="recent-head"><span>Legutóbbi kapcsolatok</span><button class="link" id="clearRecent">Törlés</button></div>
+            <ul id="recentList"></ul>
+          </div>
+        </article>
+      </div>
+
+      <div class="features reveal" style="--d:.3s">
+        <div class="feat"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg><div><b>Minimális késleltetés</b><span>Nulla puffer, hardveres kódolás</span></div></div>
+        <div class="feat"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.4 8.5 8 9 4.6-.5 8-4 8-9V6l-8-3Z"/></svg><div><b>Végponttól végpontig titkosítva</b><span>DTLS-SRTP, P2P</span></div></div>
+        <div class="feat"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><div><b>Sztereó Opus hang</b><span>akár 510 kbit/s</span></div></div>
+        <div class="feat"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg><div><b>Működik az interneten</b><span>STUN/TURN NAT-áttörés</span></div></div>
+      </div>
+    </section>
+
+    <!-- BEÁLLÍTÁSOK -->
+    <section class="view" id="view-settings">
+      <div class="hero small"><h1 class="reveal">Beállítások</h1><p class="reveal" style="--d:.06s">Minőség, hálózat és megjelenés.</p></div>
+      <div class="settings-grid">
+        <article class="card glass reveal" style="--d:.1s">
+          <h3>Kép</h3>
+          <div class="field"><label>Profil</label>
+            <div class="segmented" id="presetSeg">
+              <button data-v="speed">Sebesség</button><button data-v="balanced">Kiegyensúlyozott</button><button data-v="quality">Minőség</button>
+              <span class="seg-pill"></span>
+            </div>
+          </div>
+          <div class="field"><label for="setRes">Felbontás</label>
+            <select id="setRes"><option value="native">Natív</option><option value="2160">2160p (4K)</option><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option></select></div>
+          <div class="field"><label for="setFps">Képkocka / mp</label>
+            <select id="setFps"><option>30</option><option selected>60</option><option>90</option><option>120</option><option>144</option></select></div>
+          <div class="field"><label for="setBitrate">Max. bitráta <output id="bitrateOut"></output></label>
+            <input type="range" id="setBitrate" min="2" max="80" step="1"></div>
+          <div class="field"><label for="setCodec">Kodek</label>
+            <select id="setCodec"><option value="H264">H.264 (hardveres, ajánlott)</option><option value="H265">H.265 / HEVC</option><option value="AV1">AV1</option><option value="VP9">VP9</option><option value="VP8">VP8</option></select></div>
+        </article>
+        <article class="card glass reveal" style="--d:.16s">
+          <h3>Hang</h3>
+          <div class="field"><label for="setAudioBr">Hang bitráta <output id="audioBrOut"></output></label>
+            <input type="range" id="setAudioBr" min="64" max="510" step="2"></div>
+          <h3>Hálózat</h3>
+          <div class="field"><label for="setServer">Jelzőszerver címe</label>
+            <input id="setServer" spellcheck="false" placeholder="wss://sajat-szerver.hu"></div>
+          <div class="field"><label for="setName">Megjelenített név</label>
+            <input id="setName" spellcheck="false" maxlength="40"></div>
+          <button class="btn primary" id="saveNet">Mentés és újracsatlakozás</button>
+        </article>
+        <article class="card glass reveal" style="--d:.22s">
+          <h3>Megjelenés</h3>
+          <label class="switch"><input type="checkbox" id="setFx" checked><span class="track"><span class="knob"></span></span><span class="sw-label">Háttér animációk és részecskék</span></label>
+          <label class="switch"><input type="checkbox" id="setTilt" checked><span class="track"><span class="knob"></span></span><span class="sw-label">3D döntés kártyákon</span></label>
+          <p class="hint">Gyengébb gépen kapcsold ki, hogy megosztás közben minden erőforrás a kódolásé legyen.</p>
+          <div class="about" id="about"></div>
+        </article>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- NÉZŐ képernyő -->
+<section class="viewer hidden" id="viewer">
+  <video id="remoteVideo" playsinline autoplay></video>
+  <div class="viewer-wait" id="viewerWait">
+    <div class="radar"><span></span><span></span><span></span><div class="radar-core"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg></div></div>
+    <h2 id="waitTitle">Kapcsolódás…</h2>
+    <p id="waitSub">Várakozás, hogy a partner elfogadja a kérést</p>
+    <button class="btn ghost" id="cancelConnect">Mégse</button>
+  </div>
+  <div class="viewer-bar glass" id="viewerBar">
+    <div class="vb-peer"><i class="dot"></i><span id="peerLabel">—</span></div>
+    <div class="vb-sep"></div>
+    <button class="vb-btn" id="vbStats" title="Statisztika"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></button>
+    <div class="vb-volume">
+      <button class="vb-btn" id="vbMute" title="Némítás"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg></button>
+      <input type="range" id="vbVol" min="0" max="1" step="0.01" value="1">
+    </div>
+    <button class="vb-btn" id="vbFit" title="Kitöltés / igazítás"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <button class="vb-btn" id="vbFull" title="Teljes képernyő (F11)"><svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg></button>
+    <div class="vb-sep"></div>
+    <button class="vb-btn danger" id="vbHang" title="Bontás"><svg viewBox="0 0 24 24"><path d="M3 15c5-5 13-5 18 0l-2.5 2.5-3-1.5v-2.5a10 10 0 0 0-7 0V16l-3 1.5L3 15Z"/></svg></button>
+  </div>
+  <div class="stats-panel glass hidden" id="statsPanel"></div>
+</section>
+
+<!-- Forrásválasztó -->
+<div class="modal hidden" id="sourceModal">
+  <div class="modal-card glass wide">
+    <div class="modal-head"><h3>Mit szeretnél megosztani?</h3><button class="icon-btn" data-close><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <div class="tabs" id="sourceTabs"><button class="active" data-t="screen">Képernyők</button><button data-t="window">Ablakok</button><span class="tab-pill"></span></div>
+    <div class="source-grid" id="sourceGrid"></div>
+  </div>
+</div>
+
+<!-- Bejövő kérés -->
+<div class="modal hidden" id="incomingModal">
+  <div class="modal-card glass incoming">
+    <div class="ring-avatar"><span></span><span></span><div class="avatar" id="inAvatar">?</div></div>
+    <h3><span id="inName">Valaki</span> csatlakozna</h3>
+    <p>Azonosító: <b id="inId">—</b><br>Látni fogja a kiválasztott képernyőt<span id="inAudio"> és hallja a gép hangját</span>.</p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="rejectBtn">Elutasítás</button>
+      <button class="btn primary" id="acceptBtn">Elfogadás</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="fx.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

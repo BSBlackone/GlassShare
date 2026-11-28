@@ -1,0 +1,17 @@
+# Render.com Blueprint – a jelzőszerver ingyenes hosztolásához
+services:
+  - type: web
+    name: glassshare-signal
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /
+    envVars:
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false

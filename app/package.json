@@ -1,0 +1,22 @@
+{
+  "name": "glassshare",
+  "productName": "GlassShare",
+  "version": "1.0.0",
+  "description": "Alacsony késleltetésű képernyő- és hangmegosztás az interneten",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis portable"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "app.glassshare",
+    "productName": "GlassShare",
+    "files": ["main.js", "preload.js", "renderer/**/*"],
+    "win": { "target": ["nsis", "portable"] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}

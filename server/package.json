@@ -1,0 +1,9 @@
+{
+  "name": "glassshare-signal",
+  "version": "1.0.0",
+  "description": "GlassShare jelzőszerver (signaling) – összeköti a gépeket az interneten",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}
