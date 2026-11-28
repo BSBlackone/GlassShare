@@ -140,6 +140,11 @@
           <label class="switch"><input type="checkbox" id="setMulti" checked><span class="track"><span class="knob"></span></span><span class="sw-label">Minden monitor megosztása (követés mód)</span></label>
           <label class="switch"><input type="checkbox" id="setTilt" checked><span class="track"><span class="knob"></span></span><span class="sw-label">3D döntés kártyákon</span></label>
           <p class="hint">Gyengébb gépen kapcsold ki, hogy megosztás közben minden erőforrás a kódolásé legyen.</p>
+          <h3>Frissítések</h3>
+          <div class="field"><label for="setRepo">GitHub tároló (felhasználó/tároló)</label>
+            <input id="setRepo" spellcheck="false" placeholder="Blackone111/GlassShare"></div>
+          <button class="btn ghost" id="checkUpd">Frissítés keresése</button>
+          <p class="hint" id="updStatus"></p>
           <div class="about" id="about"></div>
         </article>
       </div>
@@ -149,7 +154,8 @@
 
 <!-- NÉZŐ képernyő -->
 <section class="viewer hidden" id="viewer">
-  <video id="remoteVideo" playsinline autoplay></video>
+  <video id="remoteVideo" playsinline autoplay muted disablepictureinpicture></video>
+  <audio id="remoteAudio" autoplay></audio>
   <div class="viewer-wait" id="viewerWait">
     <div class="radar"><span></span><span></span><span></span><div class="radar-core"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg></div></div>
     <h2 id="waitTitle">Kapcsolódás…</h2>
@@ -187,6 +193,13 @@
       <button class="btn primary" id="acceptBtn">Elfogadás</button>
     </div>
   </div>
+</div>
+
+<div class="update-banner glass hidden" id="updBanner">
+  <div class="ub-icon"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg></div>
+  <div class="ub-text"><b id="ubTitle">Új verzió érhető el</b><small id="ubSub"></small></div>
+  <button class="btn ghost" id="ubLater">Később</button>
+  <button class="btn primary" id="ubInstall"><span class="btn-label">Frissítés</span></button>
 </div>
 
 <div class="toasts" id="toasts"></div>

@@ -20,6 +20,7 @@ const api = TAURI ? (() => {
     inputOn: (ev, target) => inv('send_input_on', { ev, target }),
     status: () => inv('status'),
     releaseAll: () => inv('release_all'),
+    installUpdate: url => inv('install_update', { url }),
     onWinState() {},
   };
 })() : {
@@ -36,11 +37,12 @@ const api = TAURI ? (() => {
 /* ================= beállítások ================= */
 const DEFAULTS = {
   server: 'wss://glassshare-signal.onrender.com', preset: 'balanced', res: 'native', fps: 60, bitrate: 20,
-  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true,
+  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true, updateRepo: 'Blackone111/GlassShare',
 };
 const S = Object.assign({}, DEFAULTS, safeJSON(localStorage.getItem('gs.settings')) || {});
 // régi alapértelmezett cím → új (Render) alapértelmezett
 if (!S.server || S.server === 'ws://localhost:8080') S.server = DEFAULTS.server;
+if (!S.updateRepo) S.updateRepo = DEFAULTS.updateRepo;
 // https:// / http:// címet is elfogadunk, és WebSocket címmé alakítjuk
 function wsUrl(u) {
   u = String(u || '').trim().replace(/\/+$/, '');
@@ -53,7 +55,7 @@ function saveSettings() { try { localStorage.setItem('gs.settings', JSON.stringi
 function safeJSON(s) { try { return JSON.parse(s); } catch { return null; } }
 const PRESETS = {
   speed: { hint: 'motion', degradation: 'maintain-framerate' },
-  balanced: { hint: 'motion', degradation: 'balanced' },
+  balanced: { hint: 'motion', degradation: 'maintain-framerate' },
   quality: { hint: 'detail', degradation: 'maintain-resolution' },
 };
 
@@ -273,6 +275,7 @@ function setSources(cap) {
   host.audio = cap ? cap.audio : null;
   host.stream = cap ? cap.stream : null;
   updatePreview();
+  updateTrackRates();
   const n = host.srcs.filter(x => x.kind === 'screen').length;
   const first = host.srcs[0];
   $('#sourceSmall').textContent = !first ? 'Megosztott forrás' : first.kind === 'window' ? 'Megosztott ablak' : n > 1 ? 'Megosztott képernyők · követés mód' : 'Megosztott képernyő';
@@ -311,9 +314,23 @@ function stopSharing() {
 }
 
 /* ----- melyik monitort látja a néző (követés mód / kézi váltás) ----- */
+// csak a ténylegesen nézett monitor(ok) rögzítése megy teljes FPS-sel, a többi 1 FPS-re lassul (sok CPU/GPU-t spórol)
+async function updateTrackRates() {
+  const used = new Set([...host.peers.values()].map(p => p.src && p.src.track).filter(Boolean));
+  if (!used.size) { const s0 = srcForMon(host.cursorMon); if (s0) used.add(s0.track); }
+  for (const src of host.srcs) {
+    const want = used.has(src.track) ? 'full' : 'idle';
+    if (src.rate === want) continue;
+    src.rate = want;
+    const c = want === 'full' ? captureConstraints() : { frameRate: { max: 1 } };
+    await src.track.applyConstraints(c).catch(e => console.warn('applyConstraints', e));
+  }
+}
+
 function peerShow(p, src) {
   if (!src || p.src === src) return;
   p.src = src;
+  updateTrackRates();
   p.video.sender.replaceTrack(src.track).catch(e => console.warn(e));
   sendMons(p);
 }
@@ -331,6 +348,7 @@ setInterval(async () => {
   if (st.cursor != null && st.cursor !== host.cursorMon) {
     host.cursorMon = st.cursor;
     updatePreview();
+    if (!host.peers.size) updateTrackRates();
     for (const p of host.peers.values()) if (p.follow) peerShow(p, srcForMon(st.cursor));
   }
   if (st.local_active !== host.busy) {
@@ -355,7 +373,7 @@ async function applyEncoding(p) {
   try {
     const vp = p.video.sender.getParameters();
     if (!vp.encodings || !vp.encodings.length) vp.encodings = [{}];
-    Object.assign(vp.encodings[0], { maxBitrate: S.bitrate * 1e6, maxFramerate: +S.fps, priority: 'high', networkPriority: 'high', scaleResolutionDownBy: 1 });
+    Object.assign(vp.encodings[0], { maxBitrate: S.bitrate * 1e6, maxFramerate: +S.fps, priority: 'high', networkPriority: 'high', scaleResolutionDownBy: p.scale || 1 });
     vp.degradationPreference = PRESETS[S.preset].degradation;
     await p.video.sender.setParameters(vp);
   } catch (e) { console.warn('video setParameters', e); }
@@ -371,12 +389,13 @@ async function hostCreatePeer(viewerId, name) {
   const stream = await ensureCapture();
   const src0 = srcForMon(host.cursorMon);
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
+  // külön streamben megy a kép és a hang: így a kép nem vár a hang pufferére (kisebb késleltetés)
   const video = pc.addTransceiver(src0.track, {
-    direction: 'sendonly', streams: [stream],
+    direction: 'sendonly', streams: [new MediaStream()],
     sendEncodings: [{ maxBitrate: S.bitrate * 1e6, maxFramerate: +S.fps, priority: 'high', networkPriority: 'high' }],
   });
   const audio = pc.addTransceiver(host.audio || 'audio', {
-    direction: 'sendonly', streams: [stream],
+    direction: 'sendonly', streams: [new MediaStream()],
     sendEncodings: [{ maxBitrate: S.audioBr * 1000, priority: 'high', networkPriority: 'high' }],
   });
   preferCodec(video);
@@ -385,6 +404,7 @@ async function hostCreatePeer(viewerId, name) {
   const mv = pc.createDataChannel('mv', { ordered: false, maxRetransmits: 0 });
   const p = { pc, video, audio, ctl, mv, name, control: S.allowControl, src: src0, follow: true, pending: [], last: null };
   host.peers.set(viewerId, p);
+  updateTrackRates();
   const onInput = e => {
     let ev; try { ev = JSON.parse(e.data); } catch { return; }
     if (!ev || typeof ev.t !== 'string') return;
@@ -424,6 +444,7 @@ function hostDropPeer(viewerId, notify = true) {
   if (notify) signal.send({ type: 'hangup', to: viewerId });
   p.pc.close();
   host.peers.delete(viewerId);
+  updateTrackRates();
   api.releaseAll();
   toast(`${p.name || fmtId(viewerId)} lecsatlakozott`);
   updateHostUI();
@@ -470,7 +491,7 @@ $('#stopShare').onclick = stopSharing;
 
 /* ================= NÉZŐ oldal ================= */
 const view = { target: null, pc: null, pending: [], timer: null, statsT: null, last: null, name: '', ctl: null, mv: null, perm: false, control: false, mons: null, busy: false };
-const viewerEl = $('#viewer'), rv = $('#remoteVideo');
+const viewerEl = $('#viewer'), rv = $('#remoteVideo'), ra = $('#remoteAudio');
 
 function showViewer(title, sub) {
   viewerEl.classList.remove('hidden');
@@ -502,7 +523,7 @@ function leaveViewer(notify) {
   if (view.pc) view.pc.close();
   view.pc = null; view.target = null; view.pending = []; view.last = null; view.ctl = view.mv = null; view.perm = false; view.mons = null; view.busy = false; renderMons();
   updateCtlBtn();
-  rv.srcObject = null;
+  rv.srcObject = null; ra.srcObject = null;
   viewerEl.classList.add('hidden');
   $('#statsPanel').classList.add('hidden'); $('#vbStats').classList.remove('on');
   setFullscreen(false);
@@ -555,14 +576,16 @@ signal.on('signal', async msg => {
 function createViewerPc(hostId) {
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
   view.pc = pc;
-  const ms = new MediaStream();
-  rv.srcObject = ms;
+  const vs = new MediaStream(), as = new MediaStream();
+  rv.srcObject = vs;
+  ra.srcObject = as;
   pc.ontrack = e => {
     // nulla késleltetésű lejátszás: a jitter puffert a minimumra húzzuk
     try { e.receiver.jitterBufferTarget = 0; } catch {}
     try { e.receiver.playoutDelayHint = 0; } catch {}
-    ms.addTrack(e.track);
-    rv.play().catch(() => {});
+    // kép és hang külön elemen: a kép azonnal kirajzolódik, nem várja a hangot
+    if (e.track.kind === 'video') { vs.addTrack(e.track); rv.play().catch(() => {}); }
+    else { as.addTrack(e.track); ra.play().catch(() => {}); }
   };
   pc.ondatachannel = e => {
     const ch = e.channel;
@@ -579,6 +602,8 @@ function createViewerPc(hostId) {
           updateCtlBtn();
         } else if (msg.t === 'mons') {
           view.mons = msg; renderMons();
+        } else if (msg.t === 'hstats') {
+          view.hstats = msg;
         } else if (msg.t === 'busy') {
           view.busy = !!msg.on; updateCtlBtn();
         }
@@ -759,16 +784,32 @@ function startViewerStats() {
       ['Kodek', s.codec + ` (${hwLabel(s.decoder)})`], ['Ping (RTT)', s.rtt != null ? s.rtt + ' ms' : '—'],
       ['Jitter puffer', s.jb + ' ms'], ['Dekódolás', s.dec + ' ms'], ['Csomagvesztés', s.loss], ['Útvonal', s.route],
     ];
+    const h = view.hstats;
+    if (h) rows.push(['Fő gép kódoló', `${h.enc}${h.encName ? ' · ' + h.encName.replace(/\s*\(.*\)/, '').slice(0, 24) : ''}`], ['Fő gép FPS', h.fps], ['Fő gép korlát', LIMITS[h.limit] || h.limit]);
     $('#statsPanel').innerHTML = rows.map(([k, v]) => `<span>${k}</span>${String(v).startsWith('<b') ? v : `<b>${v}</b>`}`).join('');
   }, 1000);
 }
 
+const LIMITS = { none: 'nincs', bandwidth: 'sávszélesség', cpu: 'processzor', other: 'egyéb' };
 setInterval(async () => {
-  const first = host.peers.values().next().value;
-  if (!first) return;
-  const s = await readStats(first.pc, 'outbound-rtp', first).catch(() => null);
+  let firstStats = null;
+  for (const p of host.peers.values()) {
+    const s = await readStats(p.pc, 'outbound-rtp', p).catch(() => null);
+    if (!s) continue;
+    if (!firstStats) firstStats = s;
+    // ha a kódoló nem bírja (processzor-korlát), automatikusan csökkentjük a felbontást, hogy az FPS megmaradjon
+    p.cpuHits = s.limit === 'cpu' ? (p.cpuHits || 0) + 1 : 0;
+    if (p.cpuHits >= 3 && (p.scale || 1) < 3 && S.preset !== 'quality') {
+      p.cpuHits = 0;
+      p.scale = Math.min(3, (p.scale || 1) * 1.5);
+      applyEncoding(p);
+      toast(`A gép nem bírja a teljes felbontást – csökkentve (1/${p.scale.toFixed(1)}) a folyamatos FPS-ért`);
+    }
+    if (p.ctl && p.ctl.readyState === 'open') p.ctl.send(JSON.stringify({ t: 'hstats', enc: hwLabel(s.encoder), encName: s.encoder || '', limit: s.limit, fps: Math.round(s.fps), res: s.res }));
+  }
+  const s = firstStats;
   if (!s) return;
-  const limits = { none: 'nincs', bandwidth: 'sávszélesség', cpu: 'processzor', other: 'egyéb' };
+  const limits = LIMITS;
   $('#hostStats').innerHTML = [
     ['Felbontás', s.res], ['FPS', Math.round(s.fps)], ['Bitráta', s.bitrate ? fmtBits(s.bitrate) : '—'], ['Ping', s.rtt != null ? s.rtt + ' ms' : '—'],
     ['Kodek', s.codec], ['Kódoló', hwLabel(s.encoder)], ['Korlát', limits[s.limit] || s.limit], ['Útvonal', s.route],
@@ -786,13 +827,17 @@ $('#vbHang').onclick = () => leaveViewer(true);
 $('#cancelConnect').onclick = () => leaveViewer(true);
 $('#vbStats').onclick = () => { $('#statsPanel').classList.toggle('hidden'); $('#vbStats').classList.toggle('on'); };
 $('#vbFit').onclick = () => { rv.classList.toggle('cover'); $('#vbFit').classList.toggle('on'); };
-$('#vbMute').onclick = () => { rv.muted = !rv.muted; $('#vbMute').classList.toggle('muted', rv.muted); };
-$('#vbVol').oninput = e => { rv.volume = +e.target.value; rv.muted = rv.volume === 0; $('#vbMute').classList.toggle('muted', rv.muted); };
+$('#vbMute').onclick = () => { ra.muted = !ra.muted; $('#vbMute').classList.toggle('muted', ra.muted); };
+$('#vbVol').oninput = e => { ra.volume = +e.target.value; ra.muted = ra.volume === 0; $('#vbMute').classList.toggle('muted', ra.muted); };
 FX.fillRange($('#vbVol'));
 let isFull = false;
 function setFullscreen(on) { isFull = on; document.body.classList.toggle('fullscreen', on); api.fullscreen(on); }
 $('#vbFull').onclick = () => setFullscreen(!isFull);
-rv.ondblclick = () => setFullscreen(!isFull);
+// nincs dupla kattintásos teljes képernyő / nagyítás (dupla kattintás vezérléskor a távoli gépre megy)
+rv.addEventListener('dblclick', e => e.preventDefault());
+addEventListener('wheel', e => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+addEventListener('keydown', e => { if (e.ctrlKey && !view.control && ['Equal', 'Minus', 'Digit0', 'NumpadAdd', 'NumpadSubtract', 'Numpad0'].includes(e.code)) e.preventDefault(); }, true);
+['gesturestart', 'gesturechange'].forEach(t => addEventListener(t, e => e.preventDefault()));
 addEventListener('keydown', e => {
   if (viewerEl.classList.contains('hidden') || view.control) return;
   if (e.key === 'F11') { e.preventDefault(); setFullscreen(!isFull); }
@@ -914,10 +959,8 @@ function onQualityChange() {
   clearTimeout(qT);
   qT = setTimeout(async () => {
     if (!host.srcs.length) return;
-    for (const src of host.srcs) {
-      src.track.contentHint = PRESETS[S.preset].hint;
-      await src.track.applyConstraints(captureConstraints()).catch(e => console.warn(e));
-    }
+    for (const src of host.srcs) { src.track.contentHint = PRESETS[S.preset].hint; src.rate = null; }
+    await updateTrackRates();
     for (const p of host.peers.values()) await applyEncoding(p);
     toast('Minőségi beállítások alkalmazva', 'ok');
   }, 300);
@@ -928,9 +971,60 @@ $$('[data-win]').forEach(b => b.onclick = () => ({ min: api.minimize, max: api.m
 
 document.addEventListener('visibilitychange', () => FX.pause(document.hidden || !viewerEl.classList.contains('hidden')));
 
+
+/* ================= frissítések (GitHub Releases) ================= */
+let appVersion = '0.0.0', pendingUpdate = null;
+function normRepo(v) {
+  v = String(v || '').trim().replace(/\.git$/, '').replace(/\/+$/, '');
+  const m = /github\.com\/([^/]+\/[^/]+)/i.exec(v);
+  return m ? m[1] : v;
+}
+function verNum(v) { return String(v || '').replace(/^v/i, '').split(/[.\-+]/).slice(0, 3).map(x => parseInt(x, 10) || 0); }
+function newer(a, b) { const x = verNum(a), y = verNum(b); for (let i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; }
+
+async function checkUpdate(manual) {
+  const repo = normRepo(S.updateRepo);
+  const st = $('#updStatus');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { if (manual) st.textContent = 'Add meg a GitHub tárolót (felhasználó/tároló).'; return; }
+  if (manual) st.textContent = 'Keresés…';
+  try {
+    const r = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } });
+    if (r.status === 404) { st.textContent = 'Még nincs kiadás (Release) ebben a tárolóban.'; return; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const rel = await r.json();
+    const asset = (rel.assets || []).find(a => /^glassshare.*\.exe$/i.test(a.name) && !/szerver|server/i.test(a.name));
+    if (!newer(rel.tag_name, appVersion)) { st.textContent = `A legfrissebb verziót használod (v${appVersion}).`; return; }
+    if (!asset) { st.textContent = `Van új kiadás (${rel.tag_name}), de nincs benne GlassShare.exe.`; return; }
+    pendingUpdate = { tag: rel.tag_name, url: asset.browser_download_url, notes: (rel.name || '').trim() };
+    st.textContent = `Új verzió: ${rel.tag_name}`;
+    $('#ubTitle').textContent = `Új verzió érhető el: ${rel.tag_name}`;
+    $('#ubSub').textContent = `Jelenlegi: v${appVersion}${pendingUpdate.notes && pendingUpdate.notes !== rel.tag_name ? ' · ' + pendingUpdate.notes : ''}`;
+    $('#updBanner').classList.remove('hidden');
+  } catch (e) {
+    if (manual) st.textContent = 'Nem sikerült ellenőrizni: ' + e.message;
+  }
+}
+$('#ubLater').onclick = () => $('#updBanner').classList.add('hidden');
+$('#ubInstall').onclick = async () => {
+  if (!pendingUpdate) return;
+  if (host.peers.size || view.pc) { toast('Előbb bontsd a kapcsolatot, utána frissíts', 'bad'); return; }
+  const b = $('#ubInstall');
+  b.classList.add('loading'); b.querySelector('.btn-label').textContent = 'Letöltés';
+  try {
+    if (!api.installUpdate) throw new Error('csak az asztali appban működik');
+    await api.installUpdate(pendingUpdate.url); // siker esetén az app bezárul és újraindul
+  } catch (e) {
+    b.classList.remove('loading'); b.querySelector('.btn-label').textContent = 'Frissítés';
+    toast('Frissítés sikertelen: ' + (e.message || e), 'bad');
+  }
+};
+$('#checkUpd').onclick = () => { S.updateRepo = normRepo($('#setRepo').value); $('#setRepo').value = S.updateRepo; saveSettings(); checkUpdate(true); };
+
 /* ================= indulás ================= */
 (async () => {
   const info = await api.info();
+  appVersion = info.version || appVersion;
+  S.updateRepo = normRepo(S.updateRepo); $('#setRepo').value = S.updateRepo || '';
   if (!S.name) { S.name = info.hostname; saveSettings(); }
   bindSettings();
   renderRecent();
@@ -939,4 +1033,6 @@ document.addEventListener('visibilitychange', () => FX.pause(document.hidden || 
   const cached = localStorage.getItem('gs.id');
   if (cached) renderMyId(cached);
   signal.connect(wsUrl(S.server));
+  setTimeout(() => checkUpdate(false), 3000);
+  setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
 })();
