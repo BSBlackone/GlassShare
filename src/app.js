@@ -35,10 +35,20 @@ const api = TAURI ? (() => {
 
 /* ================= beállítások ================= */
 const DEFAULTS = {
-  server: 'ws://localhost:8080', preset: 'balanced', res: 'native', fps: 60, bitrate: 20,
+  server: 'wss://glassshare-signal.onrender.com', preset: 'balanced', res: 'native', fps: 60, bitrate: 20,
   codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true,
 };
 const S = Object.assign({}, DEFAULTS, safeJSON(localStorage.getItem('gs.settings')) || {});
+// régi alapértelmezett cím → új (Render) alapértelmezett
+if (!S.server || S.server === 'ws://localhost:8080') S.server = DEFAULTS.server;
+// https:// / http:// címet is elfogadunk, és WebSocket címmé alakítjuk
+function wsUrl(u) {
+  u = String(u || '').trim().replace(/\/+$/, '');
+  if (/^https:\/\//i.test(u)) return 'wss://' + u.slice(8);
+  if (/^http:\/\//i.test(u)) return 'ws://' + u.slice(7);
+  if (!/^wss?:\/\//i.test(u)) return 'wss://' + u;
+  return u;
+}
 function saveSettings() { try { localStorage.setItem('gs.settings', JSON.stringify(S)); } catch {} }
 function safeJSON(s) { try { return JSON.parse(s); } catch { return null; } }
 const PRESETS = {
@@ -883,10 +893,11 @@ function bindSettings() {
   $('#setServer').value = S.server;
   $('#setName').value = S.name;
   $('#saveNet').onclick = () => {
-    S.server = $('#setServer').value.trim() || DEFAULTS.server;
+    S.server = wsUrl($('#setServer').value) || DEFAULTS.server;
+    $('#setServer').value = S.server;
     S.name = $('#setName').value.trim() || S.name;
     saveSettings();
-    signal.connect(S.server);
+    signal.connect(wsUrl(S.server));
     toast('Mentve, újracsatlakozás…', 'ok');
   };
   $('#setFx').checked = S.fx; FX.setParticles(S.fx);
@@ -927,5 +938,5 @@ document.addEventListener('visibilitychange', () => FX.pause(document.hidden || 
   $('#about').textContent = `GlassShare v${info.version} · Tauri + Rust · WebView2 ${navigator.userAgent.match(/Edg\/([\d.]+)/)?.[1] || navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1] || '—'}`;
   const cached = localStorage.getItem('gs.id');
   if (cached) renderMyId(cached);
-  signal.connect(S.server);
+  signal.connect(wsUrl(S.server));
 })();
