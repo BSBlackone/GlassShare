@@ -44,12 +44,7 @@ window.FX = (() => {
     }
   }
 
-  const glow = document.getElementById('cursorGlow');
-  addEventListener('mousemove', e => {
-    mouse.x = e.clientX; mouse.y = e.clientY;
-    glow.style.setProperty('--mx', e.clientX + 'px');
-    glow.style.setProperty('--my', e.clientY + 'px');
-  }, { passive: true });
+  addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; }, { passive: true });
   addEventListener('mouseleave', () => { mouse.x = mouse.y = -9999; });
 
   // 3D döntés + fényfolt a kártyákon
@@ -57,12 +52,10 @@ window.FX = (() => {
     el.addEventListener('mousemove', e => {
       const r = el.getBoundingClientRect();
       const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
-      el.style.setProperty('--px', x * 100 + '%');
-      el.style.setProperty('--py', y * 100 + '%');
       if (!state.tilt) return;
       el.style.transform = `perspective(1100px) rotateX(${(.5 - y) * 5}deg) rotateY(${(x - .5) * 6}deg) translateY(-3px)`;
     });
-    el.addEventListener('mouseleave', () => { el.style.transform = ''; el.style.setProperty('--py', '-20%'); });
+    el.addEventListener('mouseleave', () => { el.style.transform = ''; });
   }
   document.querySelectorAll('.tilt').forEach(bindTilt);
 

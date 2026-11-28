@@ -2,16 +2,41 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
-const api = window.glass || {
-  // böngészős előnézethez (Electron nélkül)
-  info: async () => ({ hostname: 'Böngésző', version: 'dev' }), listSources: async () => [], selectSource: async () => true,
-  minimize() {}, maximize() {}, close() {}, fullscreen() {}, onWinState() {},
+const TAURI = window.__TAURI__;
+const api = TAURI ? (() => {
+  const inv = TAURI.core.invoke, win = () => TAURI.window.getCurrentWindow();
+  return {
+    tauri: true,
+    info: () => inv('app_info'),
+    minimize: () => win().minimize(),
+    maximize: () => win().toggleMaximize(),
+    close: () => win().destroy(),
+    fullscreen: on => win().setFullscreen(!!on),
+    attention: () => win().requestUserAttention(2).catch(() => {}),
+    monitors: () => inv('monitors'),
+    windowRect: hwnd => inv('window_rect', { hwnd }),
+    setTarget: target => inv('set_target', { target }),
+    input: ev => inv('send_input', { ev }),
+    inputOn: (ev, target) => inv('send_input_on', { ev, target }),
+    status: () => inv('status'),
+    releaseAll: () => inv('release_all'),
+    onWinState() {},
+  };
+})() : {
+  // böngészős előnézet / teszt (Tauri nélkül)
+  tauri: false,
+  info: async () => ({ hostname: 'Böngésző', version: 'dev' }),
+  minimize() {}, maximize() {}, close() {}, fullscreen() {}, attention() {}, onWinState() {},
+  monitors: async () => window.__mons || [{ id: 0, name: 'DISPLAY1', rect: { x: 0, y: 0, w: 1920, h: 1080 }, primary: true }],
+  status: async () => ({ cursor: window.__cursor ?? 0, local_active: !!window.__busy }),
+  inputOn: async (ev, target) => { (window.__inputLog = window.__inputLog || []).push({ ...ev, target }); },
+  windowRect: async () => null, setTarget: async () => {}, input: async ev => { (window.__inputLog = window.__inputLog || []).push(ev); }, releaseAll: async () => {},
 };
 
 /* ================= beállítások ================= */
 const DEFAULTS = {
   server: 'ws://localhost:8080', preset: 'balanced', res: 'native', fps: 60, bitrate: 20,
-  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true,
+  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true,
 };
 const S = Object.assign({}, DEFAULTS, safeJSON(localStorage.getItem('gs.settings')) || {});
 function saveSettings() { try { localStorage.setItem('gs.settings', JSON.stringify(S)); } catch {} }
@@ -129,60 +154,180 @@ function mungeSdp(sdp, opts) {
 
 /* ================= MEGOSZTÓ (host) oldal ================= */
 const host = {
-  stream: null,
-  source: { id: null, name: 'Elsődleges képernyő', thumb: null },
-  peers: new Map(), // viewerId -> { pc, video, audio, pending: [] }
+  stream: null,     // az összes rögzített sáv (leállításhoz)
+  srcs: [],         // [{ kind: 'screen'|'window', track, mon, hwnd, name }]
+  audio: null,      // rendszerhang sáv
+  peers: new Map(), // viewerId -> { pc, video, audio, ctl, mv, control, src, follow, pending: [] }
   queue: [],
+  monitors: [],
+  cursorMon: null,
+  busy: false,
 };
 
 function captureConstraints() {
-  const v = { frameRate: { ideal: +S.fps, max: +S.fps } };
+  const v = { frameRate: { ideal: +S.fps, max: +S.fps }, cursor: 'always' };
   if (S.res !== 'native') v.height = { max: +S.res };
   return v;
 }
 
-async function startCapture() {
-  await api.selectSource(host.source.id, S.audio);
+// A rendszer saját képernyőválasztója jelenik meg (képernyő / ablak + "Rendszerhang megosztása" pipa)
+async function startCapture(withAudio) {
+  const audio = withAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000, suppressLocalAudioPlayback: false } : false;
+  const opts = { video: captureConstraints(), audio, systemAudio: withAudio ? 'include' : 'exclude', selfBrowserSurface: 'exclude', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'include' };
   let stream;
-  const audio = S.audio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000 } : false;
-  try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: captureConstraints(), audio });
-  } catch (e) {
+  try { stream = await navigator.mediaDevices.getDisplayMedia(opts); }
+  catch (e) {
+    if (e.name === 'NotAllowedError' || e.name === 'AbortError') throw e;
     console.warn('getDisplayMedia, második próbálkozás egyszerűbb beállításokkal', e);
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: !!S.audio });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: !!withAudio });
   }
   const vt = stream.getVideoTracks()[0];
-  if (vt) vt.contentHint = PRESETS[S.preset].hint;
+  if (vt) {
+    vt.contentHint = PRESETS[S.preset].hint;
+    vt.addEventListener('ended', () => { if (host.srcs.some(x => x.track === vt)) stopSharing(); });
+  }
   const at = stream.getAudioTracks()[0];
   if (at) at.contentHint = 'music';
+  if (withAudio && !at) toast('Nincs hang: a választóban pipáld be a „Rendszerhang megosztása” opciót (teljes képernyőnél)');
   return stream;
 }
 
+function sourceTitle(vt, surf) {
+  const l = (vt.label || '').trim();
+  if (!l || /^(screen|window|web-contents-media-stream):/i.test(l) || (!/\s/.test(l) && l.length > 16)) {
+    return surf === 'window' ? 'Kiválasztott ablak' : surf === 'browser' ? 'Böngészőlap' : 'Teljes képernyő';
+  }
+  return l;
+}
+
+async function loadMonitors() {
+  host.monitors = await api.monitors().catch(() => []);
+  return host.monitors;
+}
+
+// melyik monitort rögzíti ez a sáv? (felbontás alapján, a kért sorrendet előnyben részesítve)
+function matchMonitor(vt, want, taken) {
+  const st = vt.getSettings(), caps = vt.getCapabilities ? vt.getCapabilities() : {};
+  const w = (caps.width && caps.width.max) || st.width, h = (caps.height && caps.height.max) || st.height;
+  const used = new Set(taken.filter(x => x.mon).map(x => x.mon.id));
+  const same = m => m.rect.w === w && m.rect.h === h;
+  if (want && same(want) && !used.has(want.id)) return want;
+  return host.monitors.find(m => same(m) && !used.has(m.id))
+    || (want && !used.has(want.id) ? want : null)
+    || host.monitors.find(m => !used.has(m.id))
+    || host.monitors.find(m => m.primary) || host.monitors[0] || null;
+}
+
+// Több monitornál mindegyiket előre rögzítjük → a váltás azonnali (replaceTrack, újratárgyalás nélkül)
+async function captureAll() {
+  const mons = await loadMonitors();
+  const multi = S.multiMon && mons.length > 1;
+  const order = multi ? [...mons].sort((a, b) => (b.primary - a.primary) || (a.rect.x - b.rect.x)) : [null];
+  const srcs = [];
+  let audio = null, stream = new MediaStream();
+  for (let i = 0; i < order.length; i++) {
+    const want = order[i];
+    if (multi) toast(`Válaszd ki: ${i + 1}/${order.length}. képernyő – ${want.name} (${want.rect.w}×${want.rect.h})${want.primary ? ', fő monitor' : ''}`);
+    let st;
+    try { st = await startCapture(i === 0 && S.audio); }
+    catch (e) { if (i === 0) throw e; break; }
+    st.getTracks().forEach(t => stream.addTrack(t));
+    const vt = st.getVideoTracks()[0];
+    const at = st.getAudioTracks()[0];
+    if (at && !audio) audio = at;
+    const surf = vt.getSettings().displaySurface;
+    if (surf === 'window' || surf === 'browser') {
+      const m = /^window:(\d+):/.exec(vt.label || '');
+      srcs.push({ kind: 'window', track: vt, hwnd: m ? +m[1] : null, mon: null, name: sourceTitle(vt, surf) });
+      break; // ablak megosztásánál nincs monitorváltás
+    }
+    const mon = matchMonitor(vt, want, srcs);
+    srcs.push({ kind: 'screen', track: vt, mon, name: mon ? mon.name : sourceTitle(vt, surf) });
+  }
+  return { srcs, audio, stream };
+}
+
+function srcForMon(id) {
+  return host.srcs.find(x => x.mon && x.mon.id === id) || host.srcs.find(x => x.mon && x.mon.primary) || host.srcs[0];
+}
+function targetFor(src) {
+  if (!src) return { kind: 'none' };
+  if (src.kind === 'window' && src.hwnd) return { kind: 'window', hwnd: src.hwnd };
+  if (src.mon) return { kind: 'rect', ...src.mon.rect };
+  return { kind: 'none' };
+}
+
+function setSources(cap) {
+  if (host.stream) host.stream.getTracks().forEach(t => { if (!cap || !cap.stream.getTracks().includes(t)) t.stop(); });
+  host.srcs = cap ? cap.srcs : [];
+  host.audio = cap ? cap.audio : null;
+  host.stream = cap ? cap.stream : null;
+  updatePreview();
+  const n = host.srcs.filter(x => x.kind === 'screen').length;
+  const first = host.srcs[0];
+  $('#sourceSmall').textContent = !first ? 'Megosztott forrás' : first.kind === 'window' ? 'Megosztott ablak' : n > 1 ? 'Megosztott képernyők · követés mód' : 'Megosztott képernyő';
+  $('#sourceName').textContent = !first ? 'Kattints a kiválasztáshoz' : n > 1 ? `${n} monitor (${host.srcs.map(x => x.name).join(', ')})` : first.name;
+  $('#sourceThumb').classList.toggle('on', !!first);
+  updateHostUI();
+}
+
+function updatePreview() {
+  const src = srcForMon(host.cursorMon);
+  const pv = $('#localPreview');
+  const cur = pv.srcObject && pv.srcObject.getVideoTracks()[0];
+  if (!src) { pv.srcObject = null; return; }
+  if (cur !== src.track) pv.srcObject = new MediaStream([src.track]);
+}
+
 async function ensureCapture() {
-  if (host.stream) return host.stream;
-  host.stream = await startCapture();
-  $('#localPreview').srcObject = new MediaStream(host.stream.getVideoTracks());
+  if (!host.srcs.length) setSources(await captureAll());
   return host.stream;
 }
 
 async function recapture() {
-  if (!host.stream) return;
-  const old = host.stream;
-  host.stream = await startCapture();
-  $('#localPreview').srcObject = new MediaStream(host.stream.getVideoTracks());
+  const cap = await captureAll();
+  setSources(cap);
   for (const p of host.peers.values()) {
-    await p.video.sender.replaceTrack(host.stream.getVideoTracks()[0] || null);
-    await p.audio.sender.replaceTrack(host.stream.getAudioTracks()[0] || null);
+    p.src = null;
+    peerShow(p, p.follow ? srcForMon(host.cursorMon) : srcForMon(-1));
+    await p.audio.sender.replaceTrack(host.audio || null);
   }
-  old.getTracks().forEach(t => t.stop());
-  toast('Forrás frissítve', 'ok');
 }
 
-function stopCapture() {
-  if (host.stream) host.stream.getTracks().forEach(t => t.stop());
-  host.stream = null;
-  $('#localPreview').srcObject = null;
+function stopSharing() {
+  [...host.peers.keys()].forEach(id => hostDropPeer(id));
+  setSources(null);
+  api.releaseAll();
 }
+
+/* ----- melyik monitort látja a néző (követés mód / kézi váltás) ----- */
+function peerShow(p, src) {
+  if (!src || p.src === src) return;
+  p.src = src;
+  p.video.sender.replaceTrack(src.track).catch(e => console.warn(e));
+  sendMons(p);
+}
+function sendMons(p) {
+  if (!p.ctl || p.ctl.readyState !== 'open') return;
+  const list = host.srcs.filter(x => x.mon).map(x => ({ id: x.mon.id, name: x.mon.name, w: x.mon.rect.w, h: x.mon.rect.h, primary: x.mon.primary }));
+  p.ctl.send(JSON.stringify({ t: 'mons', list, active: p.src && p.src.mon ? p.src.mon.id : null, follow: p.follow }));
+}
+
+// a fő gép egerének és használatának figyelése
+setInterval(async () => {
+  if (!host.srcs.length) return;
+  const st = await api.status().catch(() => null);
+  if (!st) return;
+  if (st.cursor != null && st.cursor !== host.cursorMon) {
+    host.cursorMon = st.cursor;
+    updatePreview();
+    for (const p of host.peers.values()) if (p.follow) peerShow(p, srcForMon(st.cursor));
+  }
+  if (st.local_active !== host.busy) {
+    host.busy = st.local_active;
+    for (const p of host.peers.values()) if (p.ctl && p.ctl.readyState === 'open') p.ctl.send(JSON.stringify({ t: 'busy', on: host.busy }));
+  }
+}, 100);
 
 function preferCodec(transceiver) {
   if (!RTCRtpSender.getCapabilities) return;
@@ -214,18 +359,35 @@ async function applyEncoding(p) {
 
 async function hostCreatePeer(viewerId, name) {
   const stream = await ensureCapture();
+  const src0 = srcForMon(host.cursorMon);
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
-  const video = pc.addTransceiver(stream.getVideoTracks()[0], {
+  const video = pc.addTransceiver(src0.track, {
     direction: 'sendonly', streams: [stream],
     sendEncodings: [{ maxBitrate: S.bitrate * 1e6, maxFramerate: +S.fps, priority: 'high', networkPriority: 'high' }],
   });
-  const audio = pc.addTransceiver(stream.getAudioTracks()[0] || 'audio', {
+  const audio = pc.addTransceiver(host.audio || 'audio', {
     direction: 'sendonly', streams: [stream],
     sendEncodings: [{ maxBitrate: S.audioBr * 1000, priority: 'high', networkPriority: 'high' }],
   });
   preferCodec(video);
-  const p = { pc, video, audio, name, pending: [], last: null };
+  // vezérlő csatornák: kattintás/billentyű megbízhatóan és sorrendben, egérmozgás a lehető leggyorsabban (nem ismétel)
+  const ctl = pc.createDataChannel('ctl', { ordered: true });
+  const mv = pc.createDataChannel('mv', { ordered: false, maxRetransmits: 0 });
+  const p = { pc, video, audio, ctl, mv, name, control: S.allowControl, src: src0, follow: true, pending: [], last: null };
   host.peers.set(viewerId, p);
+  const onInput = e => {
+    let ev; try { ev = JSON.parse(e.data); } catch { return; }
+    if (!ev || typeof ev.t !== 'string') return;
+    // monitorváltás nézéshez nem kell vezérlési engedély
+    if (ev.t === 'mon') { p.follow = false; peerShow(p, srcForMon(ev.id)); sendMons(p); return; }
+    if (ev.t === 'follow') { p.follow = true; const s0 = srcForMon(host.cursorMon); if (s0 === p.src) sendMons(p); else peerShow(p, s0); return; }
+    if (!p.control) return;
+    api.inputOn(ev, targetFor(p.src));
+  };
+  ctl.onmessage = onInput;
+  mv.onmessage = onInput;
+  ctl.onopen = () => { sendPerm(p); sendMons(p); ctl.send(JSON.stringify({ t: 'busy', on: host.busy })); };
+  ctl.onclose = () => api.releaseAll();
 
   pc.onicecandidate = e => { if (e.candidate) signal.send({ type: 'signal', to: viewerId, data: { candidate: e.candidate.toJSON() } }); };
   pc.onconnectionstatechange = () => {
@@ -252,15 +414,19 @@ function hostDropPeer(viewerId, notify = true) {
   if (notify) signal.send({ type: 'hangup', to: viewerId });
   p.pc.close();
   host.peers.delete(viewerId);
+  api.releaseAll();
   toast(`${p.name || fmtId(viewerId)} lecsatlakozott`);
-  if (!host.peers.size) stopCapture();
   updateHostUI();
+}
+
+function sendPerm(p) {
+  if (p.ctl && p.ctl.readyState === 'open') p.ctl.send(JSON.stringify({ t: 'perm', on: !!p.control }));
 }
 
 function updateHostUI() {
   const live = host.peers.size > 0;
   $('#liveBadge').classList.toggle('hidden', !live);
-  $('#hostLive').classList.toggle('hidden', !live);
+  $('#hostLive').classList.toggle('hidden', !live && !host.srcs.length);
   $('#viewerCount').textContent = host.peers.size;
 }
 
@@ -274,23 +440,26 @@ function showIncoming() {
   $('#inAvatar').textContent = name.trim()[0]?.toUpperCase() || '?';
   $('#inId').textContent = fmtId(msg.from);
   $('#inAudio').classList.toggle('hidden', !S.audio);
+  $('#inCtl').classList.toggle('hidden', !S.allowControl);
   openModal($('#incomingModal'));
-  try { new Notification('GlassShare', { body: `${name} csatlakozni szeretne` }); } catch {}
+  api.attention();
 }
 function nextIncoming() { host.queue.shift(); closeModal($('#incomingModal')); if (host.queue.length) setTimeout(showIncoming, 350); }
 $('#acceptBtn').onclick = async () => {
   const msg = host.queue[0];
   nextIncoming();
   if (!msg) return;
+  try { await ensureCapture(); }
+  catch (e) { toast('A megosztás megszakítva: nem lett forrás kiválasztva', 'bad'); signal.send({ type: 'reject', to: msg.from }); return; }
   signal.send({ type: 'accept', to: msg.from });
   try { await hostCreatePeer(msg.from, msg.name); }
-  catch (e) { console.error(e); toast('Nem sikerült elindítani a képernyőrögzítést: ' + e.message, 'bad'); signal.send({ type: 'hangup', to: msg.from }); hostDropPeer(msg.from, false); }
+  catch (e) { console.error(e); toast('Nem sikerült a kapcsolat felépítése: ' + e.message, 'bad'); signal.send({ type: 'hangup', to: msg.from }); hostDropPeer(msg.from, false); }
 };
 $('#rejectBtn').onclick = () => { const msg = host.queue[0]; if (msg) signal.send({ type: 'reject', to: msg.from }); nextIncoming(); };
-$('#stopShare').onclick = () => { [...host.peers.keys()].forEach(id => hostDropPeer(id)); };
+$('#stopShare').onclick = stopSharing;
 
 /* ================= NÉZŐ oldal ================= */
-const view = { target: null, pc: null, pending: [], timer: null, statsT: null, last: null, name: '' };
+const view = { target: null, pc: null, pending: [], timer: null, statsT: null, last: null, name: '', ctl: null, mv: null, perm: false, control: false, mons: null, busy: false };
 const viewerEl = $('#viewer'), rv = $('#remoteVideo');
 
 function showViewer(title, sub) {
@@ -319,8 +488,10 @@ function shakeInput() { const w = $('.id-input-wrap'); w.classList.remove('shake
 function leaveViewer(notify) {
   if (notify && view.target) signal.send({ type: 'hangup', to: view.target });
   clearTimeout(view.timer); clearInterval(view.statsT);
+  setControl(false);
   if (view.pc) view.pc.close();
-  view.pc = null; view.target = null; view.pending = []; view.last = null;
+  view.pc = null; view.target = null; view.pending = []; view.last = null; view.ctl = view.mv = null; view.perm = false; view.mons = null; view.busy = false; renderMons();
+  updateCtlBtn();
   rv.srcObject = null;
   viewerEl.classList.add('hidden');
   $('#statsPanel').classList.add('hidden'); $('#vbStats').classList.remove('on');
@@ -383,6 +554,27 @@ function createViewerPc(hostId) {
     ms.addTrack(e.track);
     rv.play().catch(() => {});
   };
+  pc.ondatachannel = e => {
+    const ch = e.channel;
+    if (ch.label === 'mv') view.mv = ch;
+    if (ch.label === 'ctl') {
+      view.ctl = ch;
+      ch.onmessage = m => {
+        let msg; try { msg = JSON.parse(m.data); } catch { return; }
+        if (msg.t === 'perm') {
+          const was = view.perm;
+          view.perm = !!msg.on;
+          if (!view.perm) setControl(false);
+          else if (!was) { toast('A partner engedélyezte a távvezérlést – kapcsold be a „Vezérlés” gombbal', 'ok'); }
+          updateCtlBtn();
+        } else if (msg.t === 'mons') {
+          view.mons = msg; renderMons();
+        } else if (msg.t === 'busy') {
+          view.busy = !!msg.on; updateCtlBtn();
+        }
+      };
+    }
+  };
   pc.onicecandidate = e => { if (e.candidate) signal.send({ type: 'signal', to: hostId, data: { candidate: e.candidate.toJSON() } }); };
   pc.onconnectionstatechange = () => {
     const st = pc.connectionState;
@@ -397,6 +589,108 @@ function createViewerPc(hostId) {
 }
 
 rv.addEventListener('resize', () => { if (rv.videoWidth) $('#viewerWait').classList.add('fade'); });
+
+/* ================= távvezérlés (néző oldal) ================= */
+function renderMons() {
+  const box = $('#vbMons'), m = view.mons;
+  if (!m || m.list.length < 2) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.innerHTML = '';
+  const fb = document.createElement('button');
+  fb.className = 'vb-btn mon-btn follow' + (m.follow ? ' on' : '');
+  fb.title = 'Követés: azt a monitort mutatja, amelyiken a fő gép egere van';
+  fb.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="8"/></svg>';
+  fb.onclick = () => ctlSendAny({ t: 'follow' });
+  box.appendChild(fb);
+  m.list.forEach((mon, i) => {
+    const b = document.createElement('button');
+    b.className = 'vb-btn mon-btn' + (mon.id === m.active ? (m.follow ? ' cur' : ' on') : '');
+    b.title = `${mon.name} · ${mon.w}×${mon.h}${mon.primary ? ' (fő monitor)' : ''}`;
+    b.textContent = i + 1;
+    b.onclick = () => ctlSendAny({ t: 'mon', id: mon.id });
+    box.appendChild(b);
+  });
+}
+function ctlSendAny(ev) { if (view.ctl && view.ctl.readyState === 'open') view.ctl.send(JSON.stringify(ev)); }
+
+function updateCtlBtn() {
+  const b = $('#vbCtl');
+  b.classList.toggle('on', view.control);
+  b.classList.toggle('busy', view.control && view.busy);
+  $('#vbBusy').classList.toggle('hidden', !(view.control && view.busy));
+  b.classList.toggle('denied', !view.perm);
+  b.title = view.perm ? 'Távvezérlés be/ki (Ctrl+Alt+Q)' : 'A partner nem engedélyezte a távvezérlést';
+  $('#vbWin').classList.toggle('hidden', !view.control);
+}
+function ctlSend(ev, fast) {
+  const ch = fast && view.mv && view.mv.readyState === 'open' ? view.mv : view.ctl;
+  if (!view.control || !ch || ch.readyState !== 'open') return;
+  ch.send(JSON.stringify(ev));
+}
+function setControl(on) {
+  on = !!on && view.perm;
+  if (view.control === on) return;
+  if (!on) ctlSend({ t: 'rel' });
+  view.control = on;
+  viewerEl.classList.toggle('controlling', on);
+  updateCtlBtn();
+  if (on) { rv.focus(); toast('Távvezérlés bekapcsolva · kilépés: Ctrl+Alt+Q', 'ok'); }
+}
+$('#vbCtl').onclick = () => { if (!view.perm) { toast('A partner nem engedélyezte a távvezérlést', 'bad'); return; } setControl(!view.control); };
+$('#vbWin').onclick = () => { ctlSend({ t: 'k', c: 'MetaLeft', d: true }); ctlSend({ t: 'k', c: 'MetaLeft', d: false }); };
+
+// a videón belüli normalizált pozíció (figyelembe veszi a fekete sávokat / kitöltést)
+function videoPoint(e) {
+  const r = rv.getBoundingClientRect(), vw = rv.videoWidth, vh = rv.videoHeight;
+  if (!vw || !vh) return null;
+  const sc = rv.classList.contains('cover') ? Math.max(r.width / vw, r.height / vh) : Math.min(r.width / vw, r.height / vh);
+  const w = vw * sc, h = vh * sc, ox = r.left + (r.width - w) / 2, oy = r.top + (r.height - h) / 2;
+  const x = (e.clientX - ox) / w, y = (e.clientY - oy) / h;
+  return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)), inside: x >= 0 && x <= 1 && y >= 0 && y <= 1 };
+}
+let lastMove = '';
+rv.tabIndex = 0;
+rv.addEventListener('pointermove', e => {
+  if (!view.control) return;
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+  const src = evs.length ? evs[evs.length - 1] : e;
+  const p = videoPoint(src);
+  if (!p) return;
+  const key = p.x.toFixed(5) + p.y.toFixed(5);
+  if (key === lastMove) return;
+  lastMove = key;
+  ctlSend({ t: 'm', x: p.x, y: p.y }, true);
+});
+rv.addEventListener('pointerdown', e => {
+  if (!view.control) return;
+  e.preventDefault();
+  rv.setPointerCapture(e.pointerId);
+  const p = videoPoint(e);
+  if (p) ctlSend({ t: 'm', x: p.x, y: p.y });
+  ctlSend({ t: 'd', b: e.button });
+});
+rv.addEventListener('pointerup', e => { if (view.control) { e.preventDefault(); ctlSend({ t: 'u', b: e.button }); } });
+rv.addEventListener('contextmenu', e => { if (view.control) e.preventDefault(); });
+rv.addEventListener('auxclick', e => { if (view.control) e.preventDefault(); });
+rv.addEventListener('wheel', e => {
+  if (!view.control) return;
+  e.preventDefault();
+  const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1.2;
+  const dy = Math.round(-e.deltaY * k), dx = Math.round(e.deltaX * k);
+  if (dx || dy) ctlSend({ t: 'w', dx, dy });
+}, { passive: false });
+
+function controlKey(e, down) {
+  if (viewerEl.classList.contains('hidden') || !view.control) return false;
+  if (down && e.ctrlKey && e.altKey && e.code === 'KeyQ') { e.preventDefault(); setControl(false); return true; }
+  e.preventDefault();
+  e.stopPropagation();
+  ctlSend({ t: 'k', c: e.code, d: down });
+  return true;
+}
+addEventListener('keydown', e => controlKey(e, true), true);
+addEventListener('keyup', e => controlKey(e, false), true);
+addEventListener('blur', () => { if (view.control) ctlSend({ t: 'rel' }); });
 
 /* ================= statisztika ================= */
 async function readStats(pc, kind, prevRef) {
@@ -490,7 +784,7 @@ function setFullscreen(on) { isFull = on; document.body.classList.toggle('fullsc
 $('#vbFull').onclick = () => setFullscreen(!isFull);
 rv.ondblclick = () => setFullscreen(!isFull);
 addEventListener('keydown', e => {
-  if (viewerEl.classList.contains('hidden')) return;
+  if (viewerEl.classList.contains('hidden') || view.control) return;
   if (e.key === 'F11') { e.preventDefault(); setFullscreen(!isFull); }
   if (e.key === 'Escape' && isFull) setFullscreen(false);
 });
@@ -538,53 +832,22 @@ function renderRecent() {
 }
 $('#clearRecent').onclick = () => { localStorage.removeItem('gs.recent'); renderRecent(); };
 
-// forrásválasztó
-let sourceCache = [], sourceTab = 'screen';
-async function openSourcePicker() {
-  openModal($('#sourceModal'));
-  const grid = $('#sourceGrid');
-  grid.innerHTML = '<div class="skeleton"></div>'.repeat(6);
-  sourceCache = await api.listSources().catch(() => []);
-  renderSources();
-}
-function renderSources() {
-  const grid = $('#sourceGrid');
-  const list = sourceCache.filter(s => s.type === sourceTab);
-  grid.innerHTML = list.length ? '' : '<p class="hint">Nem található forrás.</p>';
-  list.forEach((s, i) => {
-    const b = document.createElement('button');
-    b.className = 'src' + (s.id === host.source.id ? ' sel' : '');
-    b.style.setProperty('--i', i);
-    b.innerHTML = '<img class="th"><div class="sn"></div>';
-    b.querySelector('.th').src = s.thumbnail;
-    const sn = b.querySelector('.sn');
-    if (s.icon) { const ic = document.createElement('img'); ic.src = s.icon; sn.appendChild(ic); }
-    const nm = document.createElement('span');
-    nm.textContent = s.type === 'screen' ? `${s.name}${s.size ? ` · ${s.size.width}×${s.size.height}` : ''}` : s.name;
-    sn.appendChild(nm);
-    b.onclick = () => chooseSource(s);
-    grid.appendChild(b);
-  });
-}
-async function chooseSource(s) {
-  host.source = { id: s.id, name: s.type === 'screen' ? s.name : s.name, thumb: s.thumbnail };
-  $('#sourceName').textContent = host.source.name;
-  $('#sourceThumb').innerHTML = `<img src="${s.thumbnail}">`;
-  closeModal($('#sourceModal'));
-  if (host.stream) await recapture().catch(e => toast('Forrásváltás sikertelen: ' + e.message, 'bad'));
-}
-$('#pickSource').onclick = openSourcePicker;
-$$('#sourceTabs button').forEach(b => b.onclick = () => {
-  sourceTab = b.dataset.t;
-  $$('#sourceTabs button').forEach(x => x.classList.toggle('active', x === b));
-  $('#sourceTabs').classList.toggle('second', sourceTab === 'window');
-  renderSources();
-});
+// forrás kiválasztása: a rendszer választója nyílik meg
+$('#pickSource').onclick = async () => {
+  try { host.srcs.length ? await recapture() : setSources(await captureAll()); toast('Forrás kiválasztva', 'ok'); }
+  catch (e) { if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') toast('Forrásválasztás sikertelen: ' + e.message, 'bad'); }
+};
 $$('[data-close]').forEach(b => b.onclick = () => closeModal(b.closest('.modal')));
-$$('.modal').forEach(m => m.addEventListener('mousedown', e => { if (e.target === m && m.id !== 'incomingModal') closeModal(m); }));
 
+$('#allowControl').checked = S.allowControl;
+$('#allowControl').onchange = e => {
+  S.allowControl = e.target.checked; saveSettings();
+  for (const p of host.peers.values()) { p.control = S.allowControl; sendPerm(p); }
+  if (!S.allowControl) api.releaseAll();
+  if (host.peers.size) toast(S.allowControl ? 'Távvezérlés engedélyezve' : 'Távvezérlés letiltva', S.allowControl ? 'ok' : '');
+};
 $('#shareAudio').checked = S.audio;
-$('#shareAudio').onchange = e => { S.audio = e.target.checked; saveSettings(); if (host.stream) recapture().catch(() => {}); };
+$('#shareAudio').onchange = e => { S.audio = e.target.checked; saveSettings(); if (host.srcs.length) toast('A hang beállítás a következő forrásválasztáskor lép életbe'); };
 
 /* ================= navigáció ================= */
 $$('.nav-btn').forEach((b, i) => b.onclick = () => {
@@ -628,6 +891,8 @@ function bindSettings() {
   };
   $('#setFx').checked = S.fx; FX.setParticles(S.fx);
   $('#setFx').onchange = e => { S.fx = e.target.checked; FX.setParticles(S.fx); saveSettings(); };
+  $('#setMulti').checked = S.multiMon;
+  $('#setMulti').onchange = e => { S.multiMon = e.target.checked; saveSettings(); };
   $('#setTilt').checked = S.tilt; FX.setTilt(S.tilt);
   $('#setTilt').onchange = e => { S.tilt = e.target.checked; FX.setTilt(S.tilt); saveSettings(); };
 }
@@ -637,11 +902,10 @@ function onQualityChange() {
   saveSettings();
   clearTimeout(qT);
   qT = setTimeout(async () => {
-    if (!host.stream) return;
-    const vt = host.stream.getVideoTracks()[0];
-    if (vt) {
-      vt.contentHint = PRESETS[S.preset].hint;
-      await vt.applyConstraints(captureConstraints()).catch(e => console.warn(e));
+    if (!host.srcs.length) return;
+    for (const src of host.srcs) {
+      src.track.contentHint = PRESETS[S.preset].hint;
+      await src.track.applyConstraints(captureConstraints()).catch(e => console.warn(e));
     }
     for (const p of host.peers.values()) await applyEncoding(p);
     toast('Minőségi beállítások alkalmazva', 'ok');
@@ -650,7 +914,7 @@ function onQualityChange() {
 
 /* ================= ablak ================= */
 $$('[data-win]').forEach(b => b.onclick = () => ({ min: api.minimize, max: api.maximize, close: api.close })[b.dataset.win]());
-api.onWinState(s => { if (s !== 'full' && isFull) { isFull = false; document.body.classList.remove('fullscreen'); } });
+
 document.addEventListener('visibilitychange', () => FX.pause(document.hidden || !viewerEl.classList.contains('hidden')));
 
 /* ================= indulás ================= */
@@ -659,7 +923,8 @@ document.addEventListener('visibilitychange', () => FX.pause(document.hidden || 
   if (!S.name) { S.name = info.hostname; saveSettings(); }
   bindSettings();
   renderRecent();
-  $('#about').textContent = `GlassShare v${info.version} · Electron ${navigator.userAgent.match(/Electron\/([\d.]+)/)?.[1] || '—'} · Chromium ${navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1] || '—'}`;
+  updateCtlBtn();
+  $('#about').textContent = `GlassShare v${info.version} · Tauri + Rust · WebView2 ${navigator.userAgent.match(/Edg\/([\d.]+)/)?.[1] || navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1] || '—'}`;
   const cached = localStorage.getItem('gs.id');
   if (cached) renderMyId(cached);
   signal.connect(S.server);

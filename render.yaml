@@ -2,11 +2,10 @@
 services:
   - type: web
     name: glassshare-signal
-    runtime: node
-    rootDir: server
+    runtime: docker
     plan: free
-    buildCommand: npm install
-    startCommand: node server.js
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
     healthCheckPath: /
     envVars:
       - key: TURN_URLS
