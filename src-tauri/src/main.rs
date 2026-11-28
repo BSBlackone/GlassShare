@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod input;
+#[cfg(all(windows, target_env = "gnu"))]
+mod wv2shim;
 
 use serde::Serialize;
 
