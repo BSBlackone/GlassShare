@@ -1,0 +1,1 @@
+{ "name": "GlassHub Notes", "short_name": "Notes", "start_url": "/notes", "scope": "/notes", "display": "standalone", "background_color": "#07071a", "theme_color": "#07071a", "icons": [{ "src": "/notes/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }] }
