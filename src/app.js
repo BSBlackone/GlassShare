@@ -58,12 +58,12 @@ const api = TAURI ? (() => {
 /* ================= beállítások ================= */
 const DEFAULTS = {
   server: 'wss://glassshare-signal.onrender.com', preset: 'balanced', res: 'native', fps: 60, bitrate: 20,
-  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true, updateRepo: 'Blackone111/GlassShare', engine: 'native', micId: '',
+  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true, updateRepo: 'BSBlackone/GlassShare', engine: 'native', micId: '',
 };
 const S = Object.assign({}, DEFAULTS, safeJSON(localStorage.getItem('gs.settings')) || {});
 // régi alapértelmezett cím → új (Render) alapértelmezett
 if (!S.server || S.server === 'ws://localhost:8080') S.server = DEFAULTS.server;
-if (!S.updateRepo) S.updateRepo = DEFAULTS.updateRepo;
+if (!S.updateRepo || S.updateRepo.toLowerCase().startsWith("blackone111/")) S.updateRepo = DEFAULTS.updateRepo; // régi GitHub név → új
 // https:// / http:// címet is elfogadunk, és WebSocket címmé alakítjuk
 function wsUrl(u) {
   u = String(u || '').trim().replace(/\/+$/, '');
