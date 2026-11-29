@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#07071a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/cam/manifest.webmanifest">
+<link rel="icon" href="/cam/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/cam/icon.svg">
+<title>GlassCam</title>
+<style>
+:root {
+  --bg: #07071a; --text: #f1f2ff; --muted: rgba(225,228,255,.62); --faint: rgba(225,228,255,.38);
+  --stroke: rgba(255,255,255,.14); --stroke-soft: rgba(255,255,255,.07);
+  --a1: #7c5cff; --a2: #22d3ee; --a3: #f472b6; --ok: #34d399; --warn: #fbbf24; --bad: #fb7185;
+  --ease: cubic-bezier(.22,1,.36,1); --spring: cubic-bezier(.34,1.56,.64,1); --blur: blur(28px) saturate(170%);
+  --st: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px);
+  font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, Roboto, system-ui, sans-serif;
+  color: var(--text);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; }
+body { user-select: none; -webkit-user-select: none; -webkit-font-smoothing: antialiased; touch-action: manipulation; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; background: none; }
+svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.hidden { display: none !important; }
+
+/* háttér */
+.aurora { position: fixed; inset: -30%; z-index: 0; filter: blur(70px) saturate(140%); opacity: .85; pointer-events: none; }
+.blob { position: absolute; border-radius: 50%; mix-blend-mode: screen; animation: float 22s var(--ease) infinite alternate; }
+.b1 { width: 90vmax; height: 90vmax; left: -10%; top: -10%; background: radial-gradient(circle, #6d4bff 0, transparent 62%); }
+.b2 { width: 80vmax; height: 80vmax; right: -20%; top: 20%; background: radial-gradient(circle, #0ea5e9 0, transparent 62%); animation-duration: 26s; animation-delay: -6s; }
+.b3 { width: 70vmax; height: 70vmax; left: 10%; bottom: -20%; background: radial-gradient(circle, #db2777 0, transparent 62%); animation-duration: 30s; animation-delay: -12s; opacity: .7; }
+@keyframes float { 0% { transform: translate(0,0) scale(1) rotate(0); } 50% { transform: translate(8vw,-6vh) scale(1.15) rotate(30deg); } 100% { transform: translate(-4vw,6vh) scale(.95) rotate(-10deg); } }
+.noise { position: fixed; inset: 0; z-index: 1; pointer-events: none; opacity: .06;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+.glass { background: linear-gradient(135deg, rgba(255,255,255,.11), rgba(255,255,255,.04)); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--stroke); box-shadow: 0 1px 0 rgba(255,255,255,.12) inset, 0 30px 60px -20px rgba(0,0,0,.55); }
+
+/* kezdő képernyő */
+.start { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: calc(24px + var(--st)) 22px calc(24px + var(--sb)); gap: 22px; }
+.brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 26px; letter-spacing: .2px; }
+.brand b { background: linear-gradient(90deg, var(--a2), var(--a1)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.logo { width: 46px; height: 46px; border-radius: 15px; display: grid; place-items: center; background: linear-gradient(135deg, var(--a1), var(--a2)); box-shadow: 0 10px 30px -6px rgba(124,92,255,.8); }
+.logo svg { width: 26px; height: 26px; color: #fff; }
+.card { position: relative; width: 100%; max-width: 420px; border-radius: 26px; padding: 22px; overflow: hidden; animation: reveal .8s var(--ease) both; animation-delay: var(--d, 0s); }
+.card::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: conic-gradient(from var(--ang, 0deg), transparent 0 70%, rgba(124,92,255,.9) 78%, rgba(34,211,238,.9) 86%, transparent 94%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; animation: spin 7s linear infinite; opacity: .7; }
+@property --ang { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes spin { to { --ang: 360deg; } }
+@keyframes reveal { from { opacity: 0; transform: translateY(18px); } }
+h1 { font-size: 27px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -.5px; }
+.grad-text { background: linear-gradient(90deg, var(--a2), var(--a1), var(--a3), var(--a2)); background-size: 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: gradmove 6s linear infinite; }
+@keyframes gradmove { to { background-position: 300% 0; } }
+p { margin: 0; color: var(--muted); font-size: 14.5px; line-height: 1.5; }
+.label { display: block; font-size: 11.5px; text-transform: uppercase; letter-spacing: 1.4px; color: var(--faint); margin: 18px 0 8px; }
+.target { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 16px; background: rgba(255,255,255,.06); border: 1px solid var(--stroke-soft); }
+.target .av { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: linear-gradient(135deg, rgba(124,92,255,.5), rgba(34,211,238,.35)); }
+.target b { display: block; font-size: 15px; }
+.target small { color: var(--faint); font-variant-numeric: tabular-nums; }
+.id-input { width: 100%; text-align: center; font-size: 28px; letter-spacing: 3px; font-weight: 700; padding: 14px; border-radius: 16px; background: rgba(0,0,0,.25); border: 1px solid var(--stroke); outline: none; font-variant-numeric: tabular-nums; }
+.id-input:focus { border-color: rgba(124,92,255,.8); box-shadow: 0 0 0 4px rgba(124,92,255,.2); }
+.btn { position: relative; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 52px; padding: 0 22px; border-radius: 16px; font-weight: 600; font-size: 16px; transition: transform .25s var(--spring), filter .25s; }
+.btn:active { transform: scale(.97); }
+.btn.primary { width: 100%; margin-top: 18px; background: linear-gradient(135deg, var(--a1), #5b8cff 55%, var(--a2)); box-shadow: 0 12px 30px -10px rgba(124,92,255,.9), inset 0 1px 0 rgba(255,255,255,.3); color: #fff; }
+.btn.ghost { background: rgba(255,255,255,.08); border: 1px solid var(--stroke); }
+.btn.busy { pointer-events: none; filter: saturate(.6) brightness(.9); }
+.btn.busy::after { content: ""; width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; animation: rot .8s linear infinite; }
+@keyframes rot { to { transform: rotate(360deg); } }
+.tips { display: grid; gap: 10px; margin-top: 16px; }
+.tip { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--muted); }
+.tip svg { width: 18px; height: 18px; color: var(--a2); margin-top: 1px; }
+.err { color: var(--bad); font-size: 13.5px; margin-top: 12px; min-height: 1.2em; text-align: center; }
+.ver { color: var(--faint); font-size: 11.5px; }
+
+/* élő képernyő */
+.live { position: fixed; inset: 0; z-index: 6; background: #000; }
+#pv { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+#pv.mirror { transform: scaleX(-1); }
+.topbar { position: absolute; left: 12px; right: 12px; top: calc(10px + var(--st)); display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; border-radius: 18px; animation: drop .6s var(--ease) both; }
+@keyframes drop { from { opacity: 0; transform: translateY(-20px); } }
+.pill { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.pill i { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); animation: pulse 1.4s infinite; }
+.pill.ok i { background: var(--ok); animation: pulse-ok 2.2s infinite; }
+.pill.bad i { background: var(--bad); animation: none; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(251,191,36,.6); } 100% { box-shadow: 0 0 0 10px rgba(251,191,36,0); } }
+@keyframes pulse-ok { 0% { box-shadow: 0 0 0 0 rgba(52,211,153,.6); } 100% { box-shadow: 0 0 0 10px rgba(52,211,153,0); } }
+.meta { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; line-height: 1.3; }
+.bottombar { position: absolute; left: 50%; bottom: calc(14px + var(--sb)); transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 8px; border-radius: 24px; animation: rise .6s var(--ease) both; max-width: calc(100% - 20px); }
+@keyframes rise { from { opacity: 0; transform: translate(-50%, 24px); } }
+.cb { width: 50px; height: 50px; border-radius: 16px; display: grid; place-items: center; color: #eef; transition: background .25s, transform .25s var(--spring), color .25s; position: relative; }
+.cb:active { transform: scale(.9); }
+.cb.on { background: linear-gradient(135deg, rgba(124,92,255,.65), rgba(34,211,238,.45)); color: #fff; box-shadow: 0 8px 22px -8px rgba(124,92,255,.9); }
+.cb.danger { background: rgba(251,113,133,.22); color: #ffd1d9; }
+.cb .slash { opacity: 0; transition: opacity .2s; }
+.cb.off .slash { opacity: 1; }
+.cb[disabled] { opacity: .35; pointer-events: none; }
+.zoom { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); height: 200px; width: 46px; border-radius: 23px; display: flex; align-items: center; justify-content: center; }
+.zoom input { -webkit-appearance: none; appearance: none; width: 170px; height: 4px; transform: rotate(-90deg); background: rgba(255,255,255,.25); border-radius: 4px; outline: none; }
+.zoom input::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.5); }
+.zoom span { position: absolute; bottom: -24px; font-size: 12px; color: var(--muted); }
+.sheet { position: absolute; left: 10px; right: 10px; bottom: calc(84px + var(--sb)); border-radius: 22px; padding: 16px; animation: rise2 .4s var(--ease) both; max-width: 460px; margin: 0 auto; }
+@keyframes rise2 { from { opacity: 0; transform: translateY(16px); } }
+.sheet h3 { margin: 0 0 10px; font-size: 15px; }
+.seg { display: flex; gap: 6px; margin-bottom: 12px; }
+.seg button { flex: 1; height: 40px; border-radius: 12px; background: rgba(255,255,255,.07); border: 1px solid var(--stroke-soft); font-size: 14px; font-weight: 600; color: var(--muted); }
+.seg button.on { color: #fff; background: linear-gradient(135deg, rgba(124,92,255,.6), rgba(34,211,238,.4)); border-color: transparent; }
+.sheet small { display: block; color: var(--faint); font-size: 12px; margin: -4px 0 10px; }
+.toast { position: absolute; left: 50%; top: calc(76px + var(--st)); transform: translateX(-50%); padding: 10px 16px; border-radius: 14px; font-size: 13.5px; white-space: nowrap; animation: drop .4s var(--ease) both; z-index: 9; max-width: 92vw; overflow: hidden; text-overflow: ellipsis; }
+.rotate-hint { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 18px 22px; border-radius: 22px; text-align: center; font-size: 14px; max-width: 80vw; pointer-events: none; animation: reveal .5s var(--ease) both; }
+.rotate-hint svg { width: 44px; height: 44px; color: var(--a2); animation: tilt 2.4s var(--ease) infinite; }
+@keyframes tilt { 0%, 30% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
+.wait { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: rgba(7,7,26,.55); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); text-align: center; padding: 30px; }
+.radar { position: relative; width: 120px; height: 120px; }
+.radar span { position: absolute; inset: 0; border-radius: 50%; border: 2px solid rgba(124,92,255,.7); animation: ping 2.4s var(--ease) infinite; }
+.radar span:nth-child(2) { animation-delay: .8s; } .radar span:nth-child(3) { animation-delay: 1.6s; }
+@keyframes ping { from { transform: scale(.35); opacity: 1; } to { transform: scale(1.25); opacity: 0; } }
+.radar-core { position: absolute; inset: 34px; border-radius: 50%; display: grid; place-items: center; background: linear-gradient(135deg, var(--a1), var(--a2)); box-shadow: 0 10px 30px -6px rgba(124,92,255,.9); }
+.radar-core svg { color: #fff; }
+.blackout { position: absolute; inset: 0; background: #000; z-index: 20; display: flex; align-items: flex-end; justify-content: center; padding-bottom: calc(40px + var(--sb)); color: rgba(255,255,255,.25); font-size: 13px; }
+.ripple { position: absolute; border-radius: 50%; background: rgba(255,255,255,.35); transform: scale(0); animation: ripple .6s var(--ease) forwards; pointer-events: none; }
+@keyframes ripple { to { transform: scale(2.4); opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="aurora" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></div>
+<div class="noise" aria-hidden="true"></div>
+
+<!-- kezdő képernyő -->
+<section class="start" id="start">
+  <div class="brand"><div class="logo"><svg viewBox="0 0 24 24"><path d="M15 10l4.6-2.3a1 1 0 0 1 1.4.9v6.8a1 1 0 0 1-1.4.9L15 14"/><rect x="3" y="6" width="12" height="12" rx="2.5"/></svg></div><span>Glass<b>Cam</b></span></div>
+  <article class="card glass" style="--d:.05s">
+    <h1>A telefonod <span class="grad-text">webkamera</span> lesz.</h1>
+    <p>Éles kép és hang a számítógépedre, Wi-Fi-n vagy interneten át. Discordban, Teamsben, OBS-ben „GlassCam” kameraként jelenik meg.</p>
+    <div id="targetBox">
+      <span class="label">Számítógép</span>
+      <div class="target"><div class="av"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg></div><div><b id="tName">GlassCam a számítógépen</b><small id="tId">—</small></div></div>
+    </div>
+    <div id="idBox" class="hidden">
+      <span class="label">A számítógép azonosítója (a GlassCam appban látod)</span>
+      <input class="id-input" id="idIn" inputmode="numeric" autocomplete="off" placeholder="123 456 789" maxlength="11">
+    </div>
+    <button class="btn primary" id="go"><svg viewBox="0 0 24 24"><path d="M15 10l4.6-2.3a1 1 0 0 1 1.4.9v6.8a1 1 0 0 1-1.4.9L15 14"/><rect x="3" y="6" width="12" height="12" rx="2.5"/></svg><span>Kamera indítása</span></button>
+    <div class="err" id="err"></div>
+    <div class="tips">
+      <div class="tip"><svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="10" rx="2"/><path d="M6 7v10"/></svg><span>Fektesd el a telefont (fekvő kép), és tedd egy állványra vagy támaszd ki.</span></div>
+      <div class="tip"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="4"/></svg><span>Ne zárd le a telefont, és ne válts másik appra – a képernyőt itt el tudod sötétíteni.</span></div>
+    </div>
+  </article>
+  <div class="ver" id="ver">GlassCam · a kép közvetlenül, titkosítva megy a gépedre</div>
+</section>
+
+<!-- élő képernyő -->
+<section class="live hidden" id="live">
+  <video id="pv" playsinline autoplay muted></video>
+  <div class="topbar glass">
+    <div class="pill" id="pill"><i></i><span id="pillText">Kapcsolódás…</span></div>
+    <div class="meta" id="meta"></div>
+  </div>
+  <div class="zoom glass hidden" id="zoomBox"><input type="range" id="zoom" min="1" max="5" step="0.1" value="1"><span id="zoomOut">1.0×</span></div>
+  <div class="rotate-hint glass hidden" id="rotHint"><svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span>Fordítsd el a telefont fekvő helyzetbe a teljes képhez</span></div>
+  <div class="wait hidden" id="wait">
+    <div class="radar"><span></span><span></span><span></span><div class="radar-core"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg></div></div>
+    <h2 id="waitT" style="margin:0">Kapcsolódás a számítógéphez…</h2>
+    <p id="waitS">Ha a GlassCam nem fut a gépen, indítsd el.</p>
+    <button class="btn ghost" id="cancel">Mégse</button>
+  </div>
+  <div class="sheet glass hidden" id="sheet">
+    <h3>Képminőség</h3>
+    <div class="seg" id="segRes"><button data-v="720">720p</button><button data-v="1080">1080p</button><button data-v="1440">1440p</button></div>
+    <div class="seg" id="segFps"><button data-v="30">30 kép/mp</button><button data-v="60">60 kép/mp</button></div>
+    <div class="seg" id="segBr"><button data-v="3">Takarékos</button><button data-v="8">Jó</button><button data-v="16">Legjobb</button></div>
+    <small>A 60 kép/mp és a 1440p nem minden telefonon érhető el. Gyenge hálózaton válaszd a takarékosat.</small>
+  </div>
+  <div class="bottombar glass" id="bar">
+    <button class="cb" id="bFlip" title="Kameraváltás"><svg viewBox="0 0 24 24"><path d="M20 7h-3l-2-3H9L7 7H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1Z"/><path d="M9 13.5a3 3 0 0 1 5.2-2M15 12.5a3 3 0 0 1-5.2 2"/><path d="M14.5 9.5v2h-2M9.5 16.5v-2h2"/></svg></button>
+    <button class="cb" id="bTorch" title="Vaku"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg></button>
+    <button class="cb off" id="bMic" title="Mikrofon"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg></button>
+    <button class="cb" id="bPause" title="Szünet"><svg viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></svg></button>
+    <button class="cb" id="bSet" title="Minőség"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
+    <button class="cb" id="bDark" title="Képernyő elsötétítése"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
+    <button class="cb danger" id="bEnd" title="Befejezés"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <div class="blackout hidden" id="blackout">Koppints a visszatéréshez · a kamera közben megy</div>
+</section>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const qsJSON = s => { try { return JSON.parse(s); } catch { return null; } };
+const store = { get(k, d) { try { const v = localStorage.getItem('gc.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem('gc.' + k, JSON.stringify(v)); } catch {} } };
+const fmtId = id => String(id || '').replace(/\D/g, '').replace(/(\d{3})(?=\d)/g, '$1 ').trim();
+
+/* ---------- cél (QR-kódból: #azonosító-kulcs) ---------- */
+let target = null;
+function parseHash() {
+  const m = /^#?(\d{9})(?:-([A-Za-z0-9]+))?/.exec(location.hash || '');
+  if (m) { target = { id: m[1], key: m[2] || '' }; store.set('target', target); history.replaceState(null, '', location.pathname); }
+  else target = store.get('target', null);
+}
+parseHash();
+function renderTarget() {
+  if (target) {
+    $('#targetBox').classList.remove('hidden'); $('#idBox').classList.add('hidden');
+    $('#tId').textContent = 'Azonosító: ' + fmtId(target.id);
+    $('#tName').textContent = target.name || 'GlassCam a számítógépen';
+  } else {
+    $('#targetBox').classList.add('hidden'); $('#idBox').classList.remove('hidden');
+  }
+}
+renderTarget();
+$('#tId').parentElement.parentElement.onclick = () => { target = null; renderTarget(); $('#idIn').focus(); };
+$('#idIn').addEventListener('input', e => { e.target.value = fmtId(e.target.value.replace(/\D/g, '').slice(0, 9)); });
+
+/* ---------- beállítások ---------- */
+const S = Object.assign({ facing: 'environment', res: 1080, fps: 30, br: 8, mic: false }, store.get('settings', {}));
+const saveS = () => store.set('settings', S);
+
+/* ---------- állapot ---------- */
+let ws = null, myId = null, ice = [{ urls: 'stun:stun.l.google.com:19302' }], pc = null, dc = null, stream = null, micTrack = null;
+let vSender = null, aSender = null, running = false, paused = false, torch = false, retryT = null, statT = null, lastBytes = 0, lastT = 0, wakeLock = null, connectedOnce = false;
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  let m = /\(Linux; Android [^;]+; ([^)]+?)(?: Build|\))/.exec(ua);
+  if (m) return m[1].trim().slice(0, 40);
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua)) return 'iPad';
+  return 'Telefon';
+}
+
+function toast(t, ms = 2600) {
+  const d = document.createElement('div'); d.className = 'toast glass'; d.textContent = t;
+  $('#live').appendChild(d); setTimeout(() => d.remove(), ms);
+}
+function setPill(cls, text) { const p = $('#pill'); p.className = 'pill ' + cls; $('#pillText').textContent = text; }
+function showWait(t, s) { $('#waitT').textContent = t; $('#waitS').textContent = s || ''; $('#wait').classList.remove('hidden'); }
+function hideWait() { $('#wait').classList.add('hidden'); }
+
+/* ---------- kamera ---------- */
+function videoConstraints() {
+  const h = S.res, w = Math.round(h * 16 / 9);
+  return { facingMode: { ideal: S.facing }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: S.fps, max: S.fps } };
+}
+async function openCamera() {
+  const s = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(), audio: false });
+  const t = s.getVideoTracks()[0];
+  try { t.contentHint = 'motion'; } catch {}
+  return t;
+}
+async function startCamera() {
+  const t = await openCamera();
+  stream = new MediaStream([t]);
+  $('#pv').srcObject = stream;
+  $('#pv').classList.toggle('mirror', S.facing === 'user');
+  updateCaps();
+}
+function vTrack() { return stream && stream.getVideoTracks()[0]; }
+function updateCaps() {
+  const t = vTrack(); if (!t) return;
+  const caps = t.getCapabilities ? t.getCapabilities() : {};
+  $('#bTorch').disabled = !caps.torch;
+  torch = false; $('#bTorch').classList.remove('on');
+  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+    const z = $('#zoom'); z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, 10); z.step = caps.zoom.step || 0.1;
+    z.value = (t.getSettings().zoom) || caps.zoom.min; $('#zoomOut').textContent = (+z.value).toFixed(1) + '×';
+    $('#zoomBox').classList.remove('hidden');
+  } else $('#zoomBox').classList.add('hidden');
+  checkOrientation();
+  sendInfo();
+}
+async function replaceVideo() {
+  const old = vTrack();
+  if (old) old.stop();
+  const t = await openCamera();
+  stream = new MediaStream([t]);
+  $('#pv').srcObject = stream;
+  $('#pv').classList.toggle('mirror', S.facing === 'user');
+  if (vSender) await vSender.replaceTrack(paused ? null : t);
+  await applyEncoding();
+  updateCaps();
+}
+function checkOrientation() {
+  const s = vTrack() && vTrack().getSettings();
+  const portrait = s && s.width && s.height ? s.height > s.width : innerHeight > innerWidth;
+  $('#rotHint').classList.toggle('hidden', !portrait || !running || store.get('rotHintOff', false));
+}
+addEventListener('resize', () => setTimeout(checkOrientation, 400));
+if (screen.orientation) screen.orientation.addEventListener('change', () => setTimeout(checkOrientation, 400));
+
+/* ---------- jelzőszerver ---------- */
+function wsUrl() { return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host; }
+function connectSignal() {
+  return new Promise((res, rej) => {
+    if (ws && ws.readyState === 1 && myId) return res();
+    try { ws && ws.close(); } catch {}
+    ws = new WebSocket(wsUrl());
+    let done = false;
+    const to = setTimeout(() => { if (!done) { done = true; rej(new Error('A szerver nem válaszol (ébredhet, próbáld újra pár mp múlva)')); } }, 40000);
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'register', name: 'GlassCam · ' + deviceName() }));
+    ws.onmessage = e => {
+      const m = qsJSON(e.data); if (!m) return;
+      if (m.type === 'registered') { myId = m.id; ice = m.iceServers || ice; if (!done) { done = true; clearTimeout(to); res(); } return; }
+      onSignal(m);
+    };
+    ws.onclose = () => { myId = null; if (!done) { done = true; clearTimeout(to); rej(new Error('Nem sikerült kapcsolódni a szerverhez')); } else if (running) scheduleRetry('A szerverkapcsolat megszakadt'); };
+    setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"ping"}'); }, 20000);
+  });
+}
+const sig = m => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
+
+function onSignal(m) {
+  if (!target || m.from && m.from !== target.id) return;
+  switch (m.type) {
+    case 'accept': if (m.name) { target.name = m.name; store.set('target', target); } startPeer().catch(e => { closePeer(); showWait('Hiba a kapcsolat felépítésekor', e.message); scheduleRetry(); }); break;
+    case 'reject': stopAll(); showError('A számítógép elutasította a kapcsolódást.'); break;
+    case 'hangup': if (running) { closePeer(); showWait('A számítógép bontotta a kapcsolatot', 'Újrakapcsolódás pár másodperc múlva…'); scheduleRetry(); } break;
+    case 'error': if (m.code === 'offline') { showWait('A számítógép nem elérhető', 'Indítsd el a GlassCam appot a gépen. Újrapróbálom…'); setPill('bad', 'Nem elérhető'); scheduleRetry(); } break;
+    case 'signal': {
+      const d = m.data || {};
+      if (d.sdp && pc) pc.setRemoteDescription({ type: 'answer', sdp: fastStart(d.sdp) }).then(applyEncoding).catch(e => console.warn(e));
+      if (d.candidate && pc) pc.addIceCandidate(d.candidate).catch(() => {});
+      if (d.ctl) onCtl(d.ctl);
+      break;
+    }
+  }
+}
+
+function scheduleRetry(why) {
+  clearTimeout(retryT);
+  if (!running) return;
+  if (why) showWait(why, 'Újrakapcsolódás…');
+  retryT = setTimeout(async () => {
+    if (!running) return;
+    try { await connectSignal(); sig({ type: 'connect', to: target.id }); }
+    catch (e) { scheduleRetry(); }
+  }, 3000);
+}
+
+/* ---------- WebRTC ---------- */
+function preferH264(tr) {
+  try {
+    const caps = RTCRtpSender.getCapabilities('video').codecs;
+    const h = caps.filter(c => /h264/i.test(c.mimeType) && /packetization-mode=1/.test(c.sdpFmtpLine || '') && /profile-level-id=42e01f|profile-level-id=42001f/.test(c.sdpFmtpLine || ''));
+    const rest = caps.filter(c => /rtx|red|ulpfec/i.test(c.mimeType));
+    if (h.length) tr.setCodecPreferences([...h, ...rest]);
+    return h.length > 0;
+  } catch { return true; }
+}
+function closePeer() {
+  if (pc) { try { pc.close(); } catch {} }
+  pc = null; dc = null; vSender = null; aSender = null;
+  clearInterval(statT);
+}
+async function startPeer() {
+  closePeer();
+  showWait('Kép indítása…', 'Kapcsolat felépítése a számítógéppel');
+  pc = new RTCPeerConnection({ iceServers: ice, bundlePolicy: 'max-bundle' });
+  const t = vTrack();
+  const vt = pc.addTransceiver(t, { direction: 'sendonly', streams: [stream] });
+  vSender = vt.sender;
+  if (!preferH264(vt)) { showError('Ez a böngésző nem tud H.264 képet küldeni. Próbáld Chrome-mal vagy Safarival.'); return; }
+  const at = pc.addTransceiver('audio', { direction: 'sendonly' });
+  aSender = at.sender;
+  if (S.mic) await enableMic(true, true);
+  dc = pc.createDataChannel('ctl');
+  dc.onopen = () => sendInfo();
+  dc.onmessage = e => { const m = qsJSON(e.data); if (m) onCtl(m); };
+  pc.onicecandidate = e => { if (e.candidate) sig({ type: 'signal', to: target.id, data: { candidate: e.candidate.toJSON() } }); };
+  pc.onconnectionstatechange = () => {
+    const s = pc && pc.connectionState;
+    if (s === 'connected') { hideWait(); connectedOnce = true; setPill('ok', paused ? 'Szünet' : 'Élő'); startStats(); if (navigator.vibrate) navigator.vibrate(30); }
+    else if (s === 'failed') { closePeer(); scheduleRetry('A kapcsolat megszakadt'); }
+    else if (s === 'disconnected') { setPill('', 'Akadozik…'); setTimeout(() => { if (pc && pc.connectionState === 'disconnected') { closePeer(); scheduleRetry('A kapcsolat megszakadt'); } }, 5000); }
+  };
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  sig({ type: 'signal', to: target.id, data: { sdp: pc.localDescription.sdp, key: target.key, device: deviceName() } });
+}
+// gyorsabb indulás: a böngésző ne a legalacsonyabb sávszélességről kússzon fel a jó minőségig
+function fastStart(sdp) {
+  const kb = Math.round(Math.min(4000, (S.br || 8) * 1000 * 0.4));
+  return sdp.replace(/^(a=fmtp:\d+ [^\r\n]*packetization-mode=1[^\r\n]*)/gm, m => m.includes('x-google-start-bitrate') ? m : m + ';x-google-start-bitrate=' + kb + ';x-google-min-bitrate=' + Math.min(800, kb));
+}
+async function applyEncoding() {
+  if (!vSender) return;
+  try {
+    const p = vSender.getParameters();
+    if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+    p.encodings[0].maxBitrate = S.br * 1e6;
+    p.encodings[0].maxFramerate = S.fps;
+    p.encodings[0].scaleResolutionDownBy = 1;
+    p.degradationPreference = 'maintain-framerate';
+    await vSender.setParameters(p);
+  } catch (e) { console.warn('encoding', e); }
+}
+async function enableMic(on, silent) {
+  try {
+    if (on) {
+      if (!micTrack || micTrack.readyState === 'ended') {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+        micTrack = s.getAudioTracks()[0];
+      }
+      if (aSender) await aSender.replaceTrack(micTrack);
+    } else {
+      if (aSender) await aSender.replaceTrack(null);
+      if (micTrack) { micTrack.stop(); micTrack = null; }
+    }
+    S.mic = on; saveS();
+    $('#bMic').classList.toggle('off', !on); $('#bMic').classList.toggle('on', on);
+    if (!silent) toast(on ? 'Mikrofon bekapcsolva' : 'Mikrofon kikapcsolva');
+    sendInfo();
+  } catch (e) { toast('A mikrofon nem érhető el: ' + e.message); }
+}
+function sendInfo() {
+  if (!dc || dc.readyState !== 'open') return;
+  const t = vTrack(); const s = t ? t.getSettings() : {};
+  const caps = t && t.getCapabilities ? t.getCapabilities() : {};
+  dc.send(JSON.stringify({ t: 'info', device: deviceName(), facing: S.facing, w: s.width, h: s.height, fps: Math.round(s.frameRate || S.fps), res: S.res, wantFps: S.fps, br: S.br, mic: S.mic, paused, torch, torchOk: !!caps.torch, zoom: s.zoom || null, battery: battery && Math.round(battery.level * 100), charging: battery && battery.charging }));
+}
+let battery = null;
+if (navigator.getBattery) navigator.getBattery().then(b => { battery = b; b.onlevelchange = sendInfo; b.onchargingchange = sendInfo; }).catch(() => {});
+
+/* ---------- a számítógép kérései ---------- */
+async function onCtl(m) {
+  if (m.t !== 'set') return;
+  if (m.facing && m.facing !== S.facing) { S.facing = m.facing; saveS(); await replaceVideo(); }
+  if (m.res && m.res !== S.res) { S.res = m.res; saveS(); await replaceVideo(); }
+  if (m.fps && m.fps !== S.fps) { S.fps = m.fps; saveS(); await replaceVideo(); }
+  if (m.br && m.br !== S.br) { S.br = m.br; saveS(); await applyEncoding(); }
+  if (typeof m.mic === 'boolean' && m.mic !== S.mic) await enableMic(m.mic);
+  if (typeof m.torch === 'boolean' && m.torch !== torch) await setTorch(m.torch);
+  if (typeof m.zoom === 'number') await setZoom(m.zoom);
+  if (typeof m.paused === 'boolean' && m.paused !== paused) await setPaused(m.paused);
+  renderSheet(); sendInfo();
+}
+
+/* ---------- vezérlők ---------- */
+async function setTorch(on) {
+  const t = vTrack(); if (!t) return;
+  try { await t.applyConstraints({ advanced: [{ torch: on }] }); torch = on; $('#bTorch').classList.toggle('on', on); } catch { toast('A vaku nem kapcsolható'); }
+}
+async function setZoom(z) {
+  const t = vTrack(); if (!t) return;
+  try { await t.applyConstraints({ advanced: [{ zoom: z }] }); $('#zoom').value = z; $('#zoomOut').textContent = (+z).toFixed(1) + '×'; } catch {}
+}
+async function setPaused(p) {
+  paused = p;
+  if (vSender) await vSender.replaceTrack(p ? null : vTrack());
+  $('#bPause').classList.toggle('on', p);
+  $('#bPause').innerHTML = p ? '<svg viewBox="0 0 24 24"><path d="M7 5v14l12-7z"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></svg>';
+  setPill(p ? '' : 'ok', p ? 'Szünet' : 'Élő');
+  sendInfo();
+}
+$('#bFlip').onclick = async () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; saveS(); try { await replaceVideo(); } catch (e) { toast('Kameraváltás sikertelen: ' + e.message); } };
+$('#bTorch').onclick = () => setTorch(!torch);
+$('#bMic').onclick = () => enableMic(!S.mic);
+$('#bPause').onclick = () => setPaused(!paused);
+$('#zoom').oninput = e => setZoom(+e.target.value);
+$('#bSet').onclick = () => { $('#sheet').classList.toggle('hidden'); $('#bSet').classList.toggle('on', !$('#sheet').classList.contains('hidden')); renderSheet(); };
+$('#bDark').onclick = () => { $('#blackout').classList.remove('hidden'); $('#sheet').classList.add('hidden'); $('#bSet').classList.remove('on'); };
+$('#blackout').onclick = () => $('#blackout').classList.add('hidden');
+$('#bEnd').onclick = () => { stopAll(); };
+$('#cancel').onclick = () => { stopAll(); };
+$('#rotHint').addEventListener('click', () => {});
+function renderSheet() {
+  for (const [id, key] of [['#segRes', 'res'], ['#segFps', 'fps'], ['#segBr', 'br']]) {
+    document.querySelectorAll(id + ' button').forEach(b => {
+      b.classList.toggle('on', +b.dataset.v === S[key]);
+      b.onclick = async () => { const v = +b.dataset.v; if (S[key] === v) return; S[key] = v; saveS(); renderSheet(); try { key === 'br' ? await applyEncoding() : await replaceVideo(); } catch (e) { toast(e.message); } sendInfo(); };
+    });
+  }
+}
+
+/* ---------- statisztika ---------- */
+function startStats() {
+  clearInterval(statT);
+  statT = setInterval(async () => {
+    if (!pc || !vSender) return;
+    const r = await vSender.getStats().catch(() => null); if (!r) return;
+    let out = null, route = '', rtt = null;
+    r.forEach(s => { if (s.type === 'outbound-rtp' && s.kind === 'video') out = s; });
+    const pr = await pc.getStats().catch(() => null);
+    if (pr) pr.forEach(s => {
+      if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') {
+        rtt = s.currentRoundTripTime;
+        const l = pr.get(s.localCandidateId), rm = pr.get(s.remoteCandidateId);
+        route = (l && l.candidateType === 'relay') || (rm && rm.candidateType === 'relay') ? 'TURN' : (l && l.candidateType === 'host' && rm && (rm.candidateType === 'host' || rm.candidateType === 'prflx')) ? 'Wi-Fi' : 'Internet';
+      }
+    });
+    if (!out) return;
+    const now = performance.now(), br = lastT ? (out.bytesSent - lastBytes) * 8 / ((now - lastT) / 1000) : 0;
+    lastBytes = out.bytesSent; lastT = now;
+    const res = out.frameHeight ? `${out.frameWidth}×${out.frameHeight}` : '';
+    $('#meta').innerHTML = `${res}${out.framesPerSecond ? ' · ' + Math.round(out.framesPerSecond) + ' fps' : ''}<br>${(br / 1e6).toFixed(1)} Mbit/s${route ? ' · ' + route : ''}${rtt != null ? ' · ' + Math.round(rtt * 1000) + ' ms' : ''}`;
+    if (out.qualityLimitationReason && out.qualityLimitationReason !== 'none' && !paused) setPill('ok', out.qualityLimitationReason === 'bandwidth' ? 'Élő · gyenge hálózat' : 'Élő · telefon terhelt');
+    else if (!paused) setPill('ok', 'Élő');
+  }, 1000);
+}
+
+/* ---------- képernyő ébren tartása ---------- */
+async function keepAwake() {
+  try { if ('wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); } } catch {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && running) { keepAwake(); if (vTrack() && vTrack().readyState === 'ended') replaceVideo().catch(() => {}); }
+});
+
+/* ---------- indítás / leállítás ---------- */
+function showError(t) { $('#err').textContent = t; }
+async function begin() {
+  showError('');
+  if (!target) {
+    const id = $('#idIn').value.replace(/\D/g, '');
+    if (id.length !== 9) { showError('Add meg a 9 jegyű azonosítót'); return; }
+    target = { id, key: '' }; store.set('target', target);
+  }
+  if (!navigator.mediaDevices || !window.RTCPeerConnection) { showError('Ez a böngésző nem támogatja a kamerát. Nyisd meg Chrome-ban vagy Safariban.'); return; }
+  const go = $('#go'); go.classList.add('busy');
+  try {
+    await startCamera();
+  } catch (e) {
+    go.classList.remove('busy');
+    showError(e.name === 'NotAllowedError' ? 'Engedélyezd a kamerát a böngésző beállításaiban.' : 'A kamera nem indult el: ' + e.message);
+    return;
+  }
+  running = true;
+  $('#start').classList.add('hidden'); $('#live').classList.remove('hidden');
+  go.classList.remove('busy');
+  setPill('', 'Kapcsolódás…');
+  showWait('Kapcsolódás a számítógéphez…', 'Az ingyenes szerver első ébredése ~30 mp is lehet.');
+  keepAwake();
+  try { if (document.documentElement.requestFullscreen && !/iPhone|iPad/.test(navigator.userAgent)) await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch {}
+  $('#bMic').classList.toggle('off', !S.mic); $('#bMic').classList.toggle('on', S.mic);
+  checkOrientation();
+  try { await connectSignal(); sig({ type: 'connect', to: target.id }); }
+  catch (e) { scheduleRetry(e.message); }
+}
+function stopAll() {
+  running = false;
+  clearTimeout(retryT);
+  if (target) sig({ type: 'hangup', to: target.id });
+  closePeer();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (micTrack) { micTrack.stop(); micTrack = null; }
+  stream = null; paused = false;
+  try { wakeLock && wakeLock.release(); } catch {}
+  try { document.fullscreenElement && document.exitFullscreen(); } catch {}
+  $('#live').classList.add('hidden'); $('#start').classList.remove('hidden'); hideWait();
+  $('#sheet').classList.add('hidden'); $('#blackout').classList.add('hidden');
+  renderTarget();
+}
+$('#go').onclick = begin;
+$('#idIn').addEventListener('keydown', e => { if (e.key === 'Enter') begin(); });
+
+// hullám effekt
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest('.btn, .cb'); if (!b) return;
+  const r = b.getBoundingClientRect(), s = Math.max(r.width, r.height), rp = document.createElement('span');
+  rp.className = 'ripple'; rp.style.cssText = `width:${s}px;height:${s}px;left:${e.clientX - r.left - s / 2}px;top:${e.clientY - r.top - s / 2}px`;
+  b.appendChild(rp); setTimeout(() => rp.remove(), 650);
+});
+addEventListener('hashchange', () => { parseHash(); renderTarget(); });
+</script>
+</body>
+</html>

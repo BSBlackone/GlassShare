@@ -1,0 +1,12 @@
+{
+  "name": "GlassCam",
+  "short_name": "GlassCam",
+  "description": "A telefonod webkamera a számítógépeden",
+  "start_url": "/cam",
+  "scope": "/cam",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#07071a",
+  "theme_color": "#07071a",
+  "icons": [{ "src": "/cam/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
