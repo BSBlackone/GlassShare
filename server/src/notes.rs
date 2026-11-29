@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 const MAX_NOTES: usize = 20_000;
 const MAX_LOG_BYTES: usize = 24 * 1024 * 1024;
 const COMPACT_AFTER: usize = 400;
+const MAX_REL_BYTES: usize = 1024 * 1024;
 const INVITE_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 const CODE_CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -196,7 +197,7 @@ pub fn handle(notes: &Notes, conn: &mut Conn, tx: &mpsc::UnboundedSender<Message
             n.subs.insert(conn.id, Sub { tx: tx.clone(), h });
             conn.joined.insert(note.clone());
             let log: Vec<&String> = n.log.iter().map(|(_, s)| s).collect();
-            out(tx, json!({ "t": "n_joined", "note": note, "acl": acl_json(&n.acl), "log": log, "seq": n.seq, "peers": n.subs.len() - 1 }));
+            out(tx, json!({ "t": "n_joined", "note": note, "acl": acl_json(&n.acl), "log": log, "seq": n.seq, "peers": n.subs.len() - 1, "me": conn.id }));
         }
         "n_up" | "n_aw" => {
             let u = v["u"].as_str().unwrap_or("");
@@ -225,6 +226,39 @@ pub fn handle(notes: &Notes, conn: &mut Conn, tx: &mpsc::UnboundedSender<Message
             for (k, s) in &n.subs {
                 if *k != conn.id {
                     let _ = s.tx.send(msg.clone());
+                }
+            }
+        }
+        "n_rel" => {
+            // közvetlen üzenet a dokumentum többi résztvevőjének (pl. fájlátvitel, WebRTC jelzés) – nem tárolódik
+            let d = &v["d"];
+            if d.is_null() || !conn.joined.contains(&note) {
+                return true;
+            }
+            let Some(n) = st.notes.get_mut(&note) else { return true };
+            if !n.subs.contains_key(&conn.id) {
+                conn.joined.remove(&note);
+                return true;
+            }
+            let body = json!({ "t": "n_rel", "note": note, "from": conn.id, "d": d }).to_string();
+            if body.len() > MAX_REL_BYTES {
+                out(tx, json!({ "t": "n_err", "note": note, "code": "toolarge" }));
+                return true;
+            }
+            n.last = Instant::now();
+            let msg = Message::Text(body.into());
+            match v["to"].as_u64() {
+                Some(to) => {
+                    if let Some(s) = n.subs.get(&to) {
+                        let _ = s.tx.send(msg);
+                    }
+                }
+                None => {
+                    for (k, s) in &n.subs {
+                        if *k != conn.id {
+                            let _ = s.tx.send(msg.clone());
+                        }
+                    }
                 }
             }
         }
