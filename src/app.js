@@ -478,11 +478,12 @@ function makeOnInput(p) {
 }
 
 // natív küldő: a kapcsolat a Rust oldalon él, az adatcsatornákat itt egy kis helyettesítő objektum képviseli
-async function hostCreateNativePeer(viewerId, name) {
-  const src0 = srcForMon(host.cursorMon);
+async function hostCreateNativePeer(viewerId, name, keep) {
+  const src0 = keep && keep.src && host.srcs.includes(keep.src) ? keep.src : srcForMon(host.cursorMon);
   const chan = label => ({ label, readyState: 'connecting', onmessage: null, onopen: null, onclose: null, send(d) { if (this.readyState === 'open') api.native.send(viewerId, label, d).catch(() => {}); } });
   const ctl = chan('ctl'), mv = chan('mv');
   const p = { id: viewerId, native: true, ctl, mv, name, control: S.allowControl, src: src0, follow: true, last: null };
+  if (keep) Object.assign(p, { control: keep.control, follow: keep.follow, rebuiltAt: keep.rebuiltAt, fresh: true, wasConnected: true });
   host.peers.set(viewerId, p);
   ctl.onmessage = mv.onmessage = makeOnInput(p);
   ctl.onopen = () => { sendPerm(p); sendMons(p); ctl.send(JSON.stringify({ t: 'busy', on: host.busy })); sendMicDev(p); };
@@ -495,27 +496,28 @@ async function hostOfferNative(viewerId, restart) {
   const p = host.peers.get(viewerId);
   if (!p) return;
   const sdp = await api.native.offer(viewerId, iceServers, p.src && p.src.mon ? p.src.mon.id : 0, restart);
-  signal.send({ type: 'signal', to: viewerId, data: { sdp: { type: 'offer', sdp }, opts: { bitrate: S.bitrate, audioBr: S.audioBr }, name: S.name } });
+  signal.send({ type: 'signal', to: viewerId, data: { sdp: { type: 'offer', sdp }, opts: { bitrate: S.bitrate, audioBr: S.audioBr }, name: S.name, fresh: !!p.fresh } });
+  p.fresh = false;
 }
 
 if (api.native) {
   const np = v => { const p = host.peers.get(v); return p && p.native ? p : null; };
   api.native.on('native-ice', ({ viewer, candidate }) => { if (np(viewer)) signal.send({ type: 'signal', to: viewer, data: { candidate } }); });
   api.native.on('native-dc-open', ({ viewer, label }) => { const p = np(viewer); if (!p || !p[label]) return; p[label].readyState = 'open'; p[label].onopen && p[label].onopen(); });
-  api.native.on('native-dc-close', ({ viewer, label }) => { const p = np(viewer); if (!p || !p[label]) return; p[label].readyState = 'closed'; p[label].onclose && p[label].onclose(); });
+  api.native.on('native-dc-close', ({ viewer, label }) => { const p = np(viewer); if (!p || !p[label] || p[label].readyState !== 'open') return; p[label].readyState = 'closed'; p[label].onclose && p[label].onclose(); });
   api.native.on('native-dc', ({ viewer, label, data }) => { const p = np(viewer); if (p && p[label] && p[label].onmessage) p[label].onmessage({ data }); });
   api.native.on('native-state', ({ viewer, state }) => {
     const p = np(viewer);
     if (!p) return;
     if (state === 'connected' && !p.wasConnected) { p.wasConnected = true; toast(`${p.name || fmtId(viewer)} csatlakozott`, 'ok'); }
-    if (state === 'failed') hostOfferNative(viewer, true).catch(() => {});
+    if (state === 'failed') hostRebuild(viewer, 'failed');
   });
 }
 
-async function hostCreatePeer(viewerId, name) {
+async function hostCreatePeer(viewerId, name, keep) {
   const stream = await ensureCapture();
-  if (host.native) return hostCreateNativePeer(viewerId, name);
-  const src0 = srcForMon(host.cursorMon);
+  if (host.native) return hostCreateNativePeer(viewerId, name, keep);
+  const src0 = keep && keep.src && host.srcs.includes(keep.src) ? keep.src : srcForMon(host.cursorMon);
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
   // külön streamben megy a kép és a hang: így a kép nem vár a hang pufferére (kisebb késleltetés)
   const video = pc.addTransceiver(src0.track, {
@@ -535,6 +537,7 @@ async function hostCreatePeer(viewerId, name) {
   micCh.binaryType = 'arraybuffer';
   micCh.onmessage = e => { if (e.data instanceof ArrayBuffer) api.micPacket(new Uint8Array(e.data)).catch(() => {}); };
   const p = { id: viewerId, pc, video, audio, ctl, mv, name, control: S.allowControl, src: src0, follow: true, pending: [], last: null };
+  if (keep) Object.assign(p, { control: keep.control, follow: keep.follow, rebuiltAt: keep.rebuiltAt, fresh: true, wasConnected: true });
   host.peers.set(viewerId, p);
   updateTrackRates();
   const onInput = makeOnInput(p);
@@ -546,8 +549,9 @@ async function hostCreatePeer(viewerId, name) {
   pc.onicecandidate = e => { if (e.candidate) signal.send({ type: 'signal', to: viewerId, data: { candidate: e.candidate.toJSON() } }); };
   pc.onconnectionstatechange = () => {
     const st = pc.connectionState;
-    if (st === 'connected') { applyEncoding(p); toast(`${name || fmtId(viewerId)} csatlakozott`, 'ok'); }
-    if (st === 'failed') { pc.restartIce(); hostOffer(viewerId, true); }
+    if (host.peers.get(viewerId) !== p) return;
+    if (st === 'connected') { applyEncoding(p); if (!p.wasConnected) toast(`${name || fmtId(viewerId)} csatlakozott`, 'ok'); p.wasConnected = true; }
+    if (st === 'failed') hostRebuild(viewerId, 'failed');
   };
   updateHostUI();
   await hostOffer(viewerId);
@@ -559,7 +563,23 @@ async function hostOffer(viewerId, iceRestart = false) {
   const offer = await p.pc.createOffer({ iceRestart });
   offer.sdp = mungeSdp(offer.sdp, S);
   await p.pc.setLocalDescription(offer);
-  signal.send({ type: 'signal', to: viewerId, data: { sdp: p.pc.localDescription.toJSON(), opts: { bitrate: S.bitrate, audioBr: S.audioBr }, name: S.name } });
+  signal.send({ type: 'signal', to: viewerId, data: { sdp: p.pc.localDescription.toJSON(), opts: { bitrate: S.bitrate, audioBr: S.audioBr }, name: S.name, fresh: !!p.fresh } });
+  p.fresh = false;
+}
+
+// automatikus újracsatlakozás: a régi kapcsolatot eldobjuk és teljesen újat építünk
+// (az ICE restart a natív motorban egy már "failed" kapcsolatot nem tud feléleszteni)
+async function hostRebuild(viewerId, why) {
+  const old = host.peers.get(viewerId);
+  if (!old || old.rebuilding || Date.now() - (old.rebuiltAt || 0) < 5000) return;
+  old.rebuilding = true;
+  console.warn('újracsatlakozás', viewerId, why);
+  if (old.native) await api.native.close(viewerId).catch(() => {}); else try { old.pc.close(); } catch {}
+  if (host.peers.get(viewerId) !== old) return; // közben lecsatlakozott
+  host.peers.delete(viewerId);
+  try {
+    await hostCreatePeer(viewerId, old.name, { control: old.control, src: old.src, follow: old.follow, rebuiltAt: Date.now() });
+  } catch (e) { console.warn('újracsatlakozás sikertelen', e); hostDropPeer(viewerId, true); }
 }
 
 function hostDropPeer(viewerId, notify = true) {
@@ -642,7 +662,7 @@ function shakeInput() { const w = $('.id-input-wrap'); w.classList.remove('shake
 
 function leaveViewer(notify) {
   if (notify && view.target) signal.send({ type: 'hangup', to: view.target });
-  clearTimeout(view.timer); clearInterval(view.statsT);
+  clearTimeout(view.timer); clearInterval(view.statsT); clearInterval(view.wdT); view.badSince = 0;
   setControl(false);
   if (view.pc) view.pc.close();
   stopMic(false); view.micCh = null; view.micHost = null; $('#vbMicMenu').classList.add('hidden');
@@ -676,6 +696,7 @@ signal.on('signal', async msg => {
   const d = msg.data || {};
   // host oldal: válasz és jelöltek a nézőtől
   const hp = host.peers.get(msg.from);
+  if (hp && d.reconnect) { hostRebuild(msg.from, 'viewer'); return; }
   if (hp && hp.native) {
     if (d.sdp) await api.native.answer(msg.from, d.sdp.sdp).catch(e => console.warn('natív válasz', e));
     else if (d.candidate) api.native.candidate(msg.from, d.candidate).catch(() => {});
@@ -689,6 +710,7 @@ signal.on('signal', async msg => {
   // néző oldal
   if (msg.from !== view.target) return;
   if (d.sdp && d.sdp.type === 'offer') {
+    if (d.fresh && view.pc) resetViewerPc();
     if (!view.pc) createViewerPc(msg.from);
     const pc = view.pc;
     await pc.setRemoteDescription(d.sdp);
@@ -702,6 +724,34 @@ signal.on('signal', async msg => {
     else view.pending.push(d.candidate);
   }
 });
+
+// a régi kapcsolat eldobása (a néző képernyője, a mikrofon és a vezérlés állapota marad)
+function resetViewerPc() {
+  const old = view.pc;
+  view.pc = null; view.pending = []; view.ctl = view.mv = view.micCh = null;
+  if (old) { old.onconnectionstatechange = null; old.ondatachannel = null; try { old.close(); } catch {} }
+}
+
+// ha a kapcsolat megszakad és magától nem áll helyre, új kapcsolatot kérünk a fő géptől
+function viewerWatchdog() {
+  clearInterval(view.wdT);
+  view.wdT = setInterval(() => {
+    const pc = view.pc;
+    if (!view.target) { clearInterval(view.wdT); return; }
+    const st = pc ? pc.connectionState : 'none';
+    if (st === 'connected') { view.badSince = 0; return; }
+    if (st === 'new' || st === 'connecting') { if (!view.badSince) view.badSince = Date.now(); if (Date.now() - view.badSince < 15000) return; }
+    if (!view.badSince) view.badSince = Date.now();
+    const bad = Date.now() - view.badSince;
+    // disconnected: 4 mp türelem (gyakran magától helyreáll), failed / beragadt: azonnal
+    if ((st === 'disconnected' && bad > 4000) || st === 'failed' || st === 'closed' || st === 'none' || bad > 15000) {
+      if (Date.now() - (view.askedAt || 0) > 8000 && signal.online) {
+        view.askedAt = Date.now();
+        signal.send({ type: 'signal', to: view.target, data: { reconnect: true } });
+      }
+    }
+  }, 1000);
+}
 
 function createViewerPc(hostId) {
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
@@ -722,7 +772,7 @@ function createViewerPc(hostId) {
     if (ch.label === 'mv') view.mv = ch;
     if (ch.label === 'mic') {
       view.micCh = ch; ch.binaryType = 'arraybuffer';
-      ch.onclose = () => { if (view.micCh === ch) { view.micCh = null; stopMic(false); } };
+      ch.onclose = () => { if (view.micCh === ch) view.micCh = null; }; // a mikrofon fut tovább, új kapcsolatnál folytatódik
     }
     if (ch.label === 'ctl') {
       view.ctl = ch;
@@ -750,7 +800,13 @@ function createViewerPc(hostId) {
   pc.onicecandidate = e => { if (e.candidate) signal.send({ type: 'signal', to: hostId, data: { candidate: e.candidate.toJSON() } }); };
   pc.onconnectionstatechange = () => {
     const st = pc.connectionState;
-    if (st === 'connected') { clearTimeout(view.timer); startViewerStats(); }
+    if (view.pc !== pc) return;
+    if (st === 'connected') {
+      clearTimeout(view.timer); startViewerStats(); viewerWatchdog();
+      // helyreállt kapcsolat: a „megszakadt” felirat eltűnik (a videó nem küld újra 'playing' eseményt)
+      if (rv.videoWidth) $('#viewerWait').classList.add('fade');
+      $('#waitTitle').textContent = 'Kapcsolódás…';
+    }
     if (st === 'disconnected' || st === 'failed') {
       $('#viewerWait').classList.remove('fade');
       $('#waitTitle').textContent = 'Kapcsolat megszakadt';

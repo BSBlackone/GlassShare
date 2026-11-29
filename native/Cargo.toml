@@ -44,3 +44,5 @@ env_logger = "0.11"
 
 [patch.crates-io]
 webrtc-dtls = { path = "vendor/webrtc-dtls" }
+# a FORWARD-TSN chunk hibás feldolgozása miatt eldobott SCTP csomagok javítása
+webrtc-sctp = { path = "vendor/webrtc-sctp" }

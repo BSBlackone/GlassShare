@@ -1,6 +1,6 @@
 [package]
 name = "glassshare"
-version = "3.1.0"
+version = "3.1.1"
 description = "GlassShare – alacsony késleltetésű képernyőmegosztás és távvezérlés"
 edition = "2021"
 
@@ -39,3 +39,5 @@ strip = true
 [patch.crates-io]
 # az új Chromium poszt-kvantum DTLS görbéjét a webrtc-dtls még nem ismeri: javított másolat
 webrtc-dtls = { path = "../native/vendor/webrtc-dtls" }
+# a FORWARD-TSN chunk hibás feldolgozása miatt eldobott SCTP csomagok javítása
+webrtc-sctp = { path = "../native/vendor/webrtc-sctp" }
