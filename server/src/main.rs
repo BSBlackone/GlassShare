@@ -8,6 +8,7 @@
 //   TURN_URLS       – vesszővel elválasztva, pl. "turn:turn.pelda.hu:3478,turns:turn.pelda.hu:5349"
 //   TURN_SECRET     – coturn "use-auth-secret" módhoz (ideiglenes jelszavakat generál)
 //   TURN_USERNAME / TURN_CREDENTIAL – fix TURN felhasználónév/jelszó
+mod notes;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
@@ -25,6 +26,10 @@ use tokio_tungstenite::tungstenite::Message;
 const CAM_HTML: &str = include_str!("../static/cam.html");
 const CAM_MANIFEST: &str = include_str!("../static/manifest.webmanifest");
 const CAM_ICON: &str = include_str!("../static/icon.svg");
+const NOTES_HTML: &str = include_str!("../static/notes.html");
+const NOTES_MANIFEST: &str = include_str!("../static/notes.webmanifest");
+const NOTES_ICON: &str = include_str!("../static/notes-icon.svg");
+static CONN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 struct Client {
     tx: mpsc::UnboundedSender<Message>,
@@ -79,7 +84,7 @@ fn send(clients: &Clients, to: &str, msg: Value) -> bool {
     }
 }
 
-async fn handle(stream: TcpStream, clients: Clients) {
+async fn handle(stream: TcpStream, clients: Clients, notes: notes::Notes) {
     // Sima HTTP kérés (pl. tárhely health check) → rövid JSON válasz
     let mut buf = [0u8; 2048];
     let n = match tokio::time::timeout(Duration::from_secs(10), stream.peek(&mut buf)).await {
@@ -94,6 +99,9 @@ async fn handle(stream: TcpStream, clients: Clients) {
             "/cam" | "/cam/" | "/cam/index.html" => Some(("text/html; charset=utf-8", CAM_HTML.as_bytes())),
             "/cam/manifest.webmanifest" => Some(("application/manifest+json", CAM_MANIFEST.as_bytes())),
             "/cam/icon.svg" => Some(("image/svg+xml", CAM_ICON.as_bytes())),
+            "/notes" | "/notes/" | "/notes/index.html" => Some(("text/html; charset=utf-8", NOTES_HTML.as_bytes())),
+            "/notes/manifest.webmanifest" => Some(("application/manifest+json", NOTES_MANIFEST.as_bytes())),
+            "/notes/icon.svg" => Some(("image/svg+xml", NOTES_ICON.as_bytes())),
             _ => None,
         };
         if let Some((ctype, body)) = page {
@@ -108,7 +116,8 @@ async fn handle(stream: TcpStream, clients: Clients) {
             return;
         }
         let online = clients.lock().unwrap().len();
-        let body = json!({ "ok": true, "name": "GlassShare signaling", "cam": "/cam", "online": online }).to_string();
+        let (nn, ns) = notes::stats(&notes);
+        let body = json!({ "ok": true, "name": "GlassShare signaling", "cam": "/cam", "notes": "/notes", "online": online, "noteRooms": nn, "noteClients": ns }).to_string();
         let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
         let mut s = stream;
         let _ = s.write_all(resp.as_bytes()).await;
@@ -117,7 +126,8 @@ async fn handle(stream: TcpStream, clients: Clients) {
     }
 
     let mut cfg = WebSocketConfig::default();
-    cfg.max_message_size = Some(256 * 1024);
+    cfg.max_message_size = Some(8 * 1024 * 1024);
+    cfg.max_frame_size = Some(8 * 1024 * 1024);
     let ws = match tokio_tungstenite::accept_async_with_config(stream, Some(cfg)).await {
         Ok(ws) => ws,
         Err(_) => return,
@@ -143,6 +153,7 @@ async fn handle(stream: TcpStream, clients: Clients) {
 
     let mut my_id: Option<String> = None;
     let mut my_name = String::new();
+    let mut nconn = notes::Conn::new(CONN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
 
     loop {
         let msg = match tokio::time::timeout(Duration::from_secs(70), source.next()).await {
@@ -155,6 +166,11 @@ async fn handle(stream: TcpStream, clients: Clients) {
             _ => continue,
         };
         let v: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => continue };
+        // GlassHub Notes üzenetek (külön "t" mező)
+        if v.get("t").is_some() {
+            notes::handle(&notes, &mut nconn, &tx, &v);
+            continue;
+        }
         let typ = v["type"].as_str().unwrap_or("");
 
         if typ == "register" {
@@ -201,6 +217,7 @@ async fn handle(stream: TcpStream, clients: Clients) {
             map.remove(&id);
         }
     }
+    notes::disconnect(&notes, &nconn);
     drop(tx);
     writer.abort();
 }
@@ -212,10 +229,11 @@ async fn main() {
     println!("GlassShare jelzőszerver fut: ws://0.0.0.0:{port}");
     println!("(Ezt az ablakot hagyd nyitva. Bezárás: Ctrl+C)");
     let clients: Clients = Arc::new(Mutex::new(HashMap::new()));
+    let notes = notes::new_state();
     loop {
         if let Ok((stream, _)) = listener.accept().await {
             let _ = stream.set_nodelay(true);
-            tokio::spawn(handle(stream, clients.clone()));
+            tokio::spawn(handle(stream, clients.clone(), notes.clone()));
         }
     }
 }
