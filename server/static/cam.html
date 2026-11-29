@@ -172,9 +172,9 @@ p { margin: 0; color: var(--muted); font-size: 14.5px; line-height: 1.5; }
   </div>
   <div class="sheet glass hidden" id="sheet">
     <h3>Képminőség</h3>
-    <div class="seg" id="segRes"><button data-v="720">720p</button><button data-v="1080">1080p</button><button data-v="1440">1440p</button></div>
+    <div class="seg" id="segRes"><button data-v="720">720p</button><button data-v="1080">1080p</button></div>
     <div class="seg" id="segFps"><button data-v="30">30 kép/mp</button><button data-v="60">60 kép/mp</button></div>
-    <div class="seg" id="segBr"><button data-v="3">Takarékos</button><button data-v="8">Jó</button><button data-v="16">Legjobb</button></div>
+    <div class="seg" id="segBr"><button data-v="4">Takarékos</button><button data-v="10">Jó</button><button data-v="20">Legjobb</button></div>
     <small>A 60 kép/mp és a 1440p nem minden telefonon érhető el. Gyenge hálózaton válaszd a takarékosat.</small>
   </div>
   <div class="bottombar glass" id="bar">
@@ -218,7 +218,11 @@ $('#tId').parentElement.parentElement.onclick = () => { target = null; renderTar
 $('#idIn').addEventListener('input', e => { e.target.value = fmtId(e.target.value.replace(/\D/g, '').slice(0, 9)); });
 
 /* ---------- beállítások ---------- */
-const S = Object.assign({ facing: 'environment', res: 1080, fps: 30, br: 8, mic: false }, store.get('settings', {}));
+const S = Object.assign({ facing: 'environment', res: 1080, fps: 30, br: 10, mic: false }, store.get('settings', {}));
+// régi beállítások átírása: a kamera kimenete legfeljebb 1080p, a sávszélesség-fokozatok nagyobbak lettek
+const normRes = v => (+v >= 1080 ? 1080 : 720);
+const normBr = v => (+v <= 4 ? 4 : +v <= 10 ? 10 : 20);
+S.res = normRes(S.res); S.br = normBr(S.br); S.fps = +S.fps >= 60 ? 60 : 30;
 const saveS = () => store.set('settings', S);
 
 /* ---------- állapot ---------- */
@@ -245,7 +249,7 @@ function hideWait() { $('#wait').classList.add('hidden'); }
 /* ---------- kamera ---------- */
 function videoConstraints() {
   const h = S.res, w = Math.round(h * 16 / 9);
-  return { facingMode: { ideal: S.facing }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: S.fps, max: S.fps } };
+  return { facingMode: { ideal: S.facing }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: S.fps, max: S.fps }, aspectRatio: { ideal: 16 / 9 } };
 }
 async function openCamera() {
   const s = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(), audio: false });
@@ -343,10 +347,15 @@ function scheduleRetry(why) {
 }
 
 /* ---------- WebRTC ---------- */
+// H.264 profilok a legjobbtól: High (CABAC, 8×8 transzformáció: ugyanannyi bitből jobb kép), Main, Baseline.
+// A küldő képességei csak azt sorolják fel, amit a telefon kódolója tényleg tud.
+const H264_RANK = ['640c', '6400', '4d00', '42e0', '4200'];
 function preferH264(tr) {
   try {
     const caps = RTCRtpSender.getCapabilities('video').codecs;
-    const h = caps.filter(c => /h264/i.test(c.mimeType) && /packetization-mode=1/.test(c.sdpFmtpLine || '') && /profile-level-id=42e01f|profile-level-id=42001f/.test(c.sdpFmtpLine || ''));
+    const prof = c => ((/profile-level-id=([0-9a-f]{4})/i.exec(c.sdpFmtpLine || '') || [])[1] || '').toLowerCase();
+    const h = caps.filter(c => /h264/i.test(c.mimeType) && /packetization-mode=1/.test(c.sdpFmtpLine || '') && H264_RANK.includes(prof(c)))
+      .sort((a, b) => H264_RANK.indexOf(prof(a)) - H264_RANK.indexOf(prof(b)));
     const rest = caps.filter(c => /rtx|red|ulpfec/i.test(c.mimeType));
     if (h.length) tr.setCodecPreferences([...h, ...rest]);
     return h.length > 0;
@@ -384,8 +393,8 @@ async function startPeer() {
 }
 // gyorsabb indulás: a böngésző ne a legalacsonyabb sávszélességről kússzon fel a jó minőségig
 function fastStart(sdp) {
-  const kb = Math.round(Math.min(4000, (S.br || 8) * 1000 * 0.4));
-  return sdp.replace(/^(a=fmtp:\d+ [^\r\n]*packetization-mode=1[^\r\n]*)/gm, m => m.includes('x-google-start-bitrate') ? m : m + ';x-google-start-bitrate=' + kb + ';x-google-min-bitrate=' + Math.min(800, kb));
+  const max = (S.br || 10) * 1000, kb = Math.round(Math.min(8000, max * 0.6)), min = Math.round(Math.min(1500, max * 0.15));
+  return sdp.replace(/^(a=fmtp:\d+ [^\r\n]*packetization-mode=1[^\r\n]*)/gm, m => m.includes('x-google-start-bitrate') ? m : m + ';x-google-start-bitrate=' + kb + ';x-google-min-bitrate=' + min);
 }
 async function applyEncoding() {
   if (!vSender) return;
@@ -395,7 +404,10 @@ async function applyEncoding() {
     p.encodings[0].maxBitrate = S.br * 1e6;
     p.encodings[0].maxFramerate = S.fps;
     p.encodings[0].scaleResolutionDownBy = 1;
-    p.degradationPreference = 'maintain-framerate';
+    p.encodings[0].priority = 'high';
+    p.encodings[0].networkPriority = 'high';
+    // szűkös helyzetben a felbontás és a képkocka is csak mértékkel csökken (nem esik szét egyik sem)
+    p.degradationPreference = 'balanced';
     await vSender.setParameters(p);
   } catch (e) { console.warn('encoding', e); }
 }
@@ -430,9 +442,9 @@ if (navigator.getBattery) navigator.getBattery().then(b => { battery = b; b.onle
 async function onCtl(m) {
   if (m.t !== 'set') return;
   if (m.facing && m.facing !== S.facing) { S.facing = m.facing; saveS(); await replaceVideo(); }
-  if (m.res && m.res !== S.res) { S.res = m.res; saveS(); await replaceVideo(); }
+  if (m.res && normRes(m.res) !== S.res) { S.res = normRes(m.res); saveS(); await replaceVideo(); }
   if (m.fps && m.fps !== S.fps) { S.fps = m.fps; saveS(); await replaceVideo(); }
-  if (m.br && m.br !== S.br) { S.br = m.br; saveS(); await applyEncoding(); }
+  if (m.br && normBr(m.br) !== S.br) { S.br = normBr(m.br); saveS(); await applyEncoding(); }
   if (typeof m.mic === 'boolean' && m.mic !== S.mic) await enableMic(m.mic);
   if (typeof m.torch === 'boolean' && m.torch !== torch) await setTorch(m.torch);
   if (typeof m.zoom === 'number') await setZoom(m.zoom);
@@ -498,6 +510,12 @@ function startStats() {
     lastBytes = out.bytesSent; lastT = now;
     const res = out.frameHeight ? `${out.frameWidth}×${out.frameHeight}` : '';
     $('#meta').innerHTML = `${res}${out.framesPerSecond ? ' · ' + Math.round(out.framesPerSecond) + ' fps' : ''}<br>${(br / 1e6).toFixed(1)} Mbit/s${route ? ' · ' + route : ''}${rtt != null ? ' · ' + Math.round(rtt * 1000) + ' ms' : ''}`;
+    // a kódoló adatai a gépnek (hardveres-e, mi korlátozza a minőséget)
+    if (dc && dc.readyState === 'open') {
+      let codec = '';
+      if (out.codecId && r.get(out.codecId)) { const c = r.get(out.codecId); codec = (c.mimeType || '').replace('video/', '') + (/profile-level-id=(64|4d|42)/i.test(c.sdpFmtpLine || '') ? { '64': ' High', '4d': ' Main', '42': ' Baseline' }[/profile-level-id=(64|4d|42)/i.exec(c.sdpFmtpLine)[1].toLowerCase()] : ''); }
+      try { dc.send(JSON.stringify({ t: 'enc', impl: out.encoderImplementation || '', hw: out.powerEfficientEncoder, limit: out.qualityLimitationReason || 'none', fps: Math.round(out.framesPerSecond || 0), w: out.frameWidth || 0, h: out.frameHeight || 0, kbps: Math.round(br / 1000), target: Math.round((out.targetBitrate || 0) / 1000), codec })); } catch {}
+    }
     if (out.qualityLimitationReason && out.qualityLimitationReason !== 'none' && !paused) setPill('ok', out.qualityLimitationReason === 'bandwidth' ? 'Élő · gyenge hálózat' : 'Élő · telefon terhelt');
     else if (!paused) setPill('ok', 'Élő');
   }, 1000);
