@@ -70,6 +70,7 @@
 
           <div class="host-live hidden" id="hostLive">
             <video id="localPreview" muted playsinline autoplay></video>
+            <div class="native-badge hidden" id="nativeBadge"></div>
             <div class="host-stats" id="hostStats"></div>
             <button class="btn danger" id="stopShare"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Megosztás leállítása</button>
           </div>
@@ -120,6 +121,8 @@
             <select id="setFps"><option>30</option><option selected>60</option><option>90</option><option>120</option><option>144</option></select></div>
           <div class="field"><label for="setBitrate">Max. bitráta <output id="bitrateOut"></output></label>
             <input type="range" id="setBitrate" min="2" max="80" step="1"></div>
+          <div class="field"><label for="setEngine">Rögzítő motor</label>
+            <select id="setEngine"><option value="native">Natív (DXGI + videókártya kódoló, ajánlott)</option><option value="browser">Böngésző (WebView2, ablak is megosztható)</option></select></div>
           <div class="field"><label for="setCodec">Kodek</label>
             <select id="setCodec"><option value="H264">H.264 (hardveres, ajánlott)</option><option value="H265">H.265 / HEVC</option><option value="AV1">AV1</option><option value="VP9">VP9</option><option value="VP8">VP8</option></select></div>
         </article>

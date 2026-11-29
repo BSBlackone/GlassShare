@@ -205,6 +205,12 @@ body.no-fx #particles { display: none; }
 @keyframes blink { 50% { opacity: .25; } }
 @keyframes pop { from { transform: scale(.6); opacity: 0; } }
 .host-live { margin-top: 16px; display: grid; gap: 10px; animation: reveal .6s var(--ease) both; }
+#localPreview.hidden { display: none; }
+.native-badge { display: grid; gap: 4px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--stroke-soft);
+  background: linear-gradient(135deg, rgba(120,170,255,.16), rgba(190,120,255,.12)); }
+.native-badge.hidden { display: none; }
+.native-badge b { font-size: 14px; letter-spacing: .02em; }
+.native-badge span { font-size: 12px; opacity: .75; }
 #localPreview { width: 100%; aspect-ratio: 16/9; max-height: 180px; border-radius: 14px; background: #000; object-fit: contain; border: 1px solid var(--stroke-soft); }
 .host-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .stat { padding: 8px 10px; border-radius: 12px; background: rgba(255,255,255,.05); border: 1px solid var(--stroke-soft); }

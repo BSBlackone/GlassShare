@@ -1,6 +1,6 @@
 [package]
 name = "glassshare"
-version = "2.1.0"
+version = "3.0.0"
 description = "GlassShare – alacsony késleltetésű képernyőmegosztás és távvezérlés"
 edition = "2021"
 
@@ -11,6 +11,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+gs-native = { path = "../native" }
+log = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -30,5 +33,9 @@ custom-protocol = ["tauri/custom-protocol"]
 opt-level = 3
 lto = true
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = true
+
+[patch.crates-io]
+# az új Chromium poszt-kvantum DTLS görbéjét a webrtc-dtls még nem ismeri: javított másolat
+webrtc-dtls = { path = "../native/vendor/webrtc-dtls" }

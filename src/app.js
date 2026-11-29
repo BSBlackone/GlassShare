@@ -22,10 +22,25 @@ const api = TAURI ? (() => {
     releaseAll: () => inv('release_all'),
     installUpdate: url => inv('install_update', { url }),
     onWinState() {},
+    // natív motor: DXGI rögzítés + hardveres kódoló + saját WebRTC küldő (Rust)
+    native: {
+      start: cfg => inv('native_start', { cfg }),
+      stop: () => inv('native_stop'),
+      offer: (viewer, ice, mon, restart) => inv('native_offer', { viewer, ice, mon, restart: !!restart }),
+      answer: (viewer, sdp) => inv('native_answer', { viewer, sdp }),
+      candidate: (viewer, candidate) => inv('native_candidate', { viewer, candidate }),
+      close: viewer => inv('native_close', { viewer }),
+      send: (viewer, label, data) => inv('native_send', { viewer, label, data }),
+      source: (viewer, mon) => inv('native_source', { viewer, mon }),
+      stats: viewer => inv('native_stats', { viewer }),
+      config: (bitrate, fps) => inv('native_config', { bitrate, fps }),
+      on: (ev, fn) => TAURI.event.listen(ev, e => fn(e.payload)),
+    },
   };
 })() : {
   // böngészős előnézet / teszt (Tauri nélkül)
   tauri: false,
+  native: window.__native || null,
   info: async () => ({ hostname: 'Böngésző', version: 'dev' }),
   minimize() {}, maximize() {}, close() {}, fullscreen() {}, attention() {}, onWinState() {},
   monitors: async () => window.__mons || [{ id: 0, name: 'DISPLAY1', rect: { x: 0, y: 0, w: 1920, h: 1080 }, primary: true }],
@@ -37,7 +52,7 @@ const api = TAURI ? (() => {
 /* ================= beállítások ================= */
 const DEFAULTS = {
   server: 'wss://glassshare-signal.onrender.com', preset: 'balanced', res: 'native', fps: 60, bitrate: 20,
-  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true, updateRepo: 'Blackone111/GlassShare',
+  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true, updateRepo: 'Blackone111/GlassShare', engine: 'native',
 };
 const S = Object.assign({}, DEFAULTS, safeJSON(localStorage.getItem('gs.settings')) || {});
 // régi alapértelmezett cím → új (Render) alapértelmezett
@@ -174,6 +189,7 @@ const host = {
   monitors: [],
   cursorMon: null,
   busy: false,
+  native: null,     // natív motor adatai (kódoló neve, monitorok), ha az fut
 };
 
 function captureConstraints() {
@@ -270,7 +286,8 @@ function targetFor(src) {
 }
 
 function setSources(cap) {
-  if (host.stream) host.stream.getTracks().forEach(t => { if (!cap || !cap.stream.getTracks().includes(t)) t.stop(); });
+  if (host.stream) host.stream.getTracks().forEach(t => { if (!cap || !cap.stream || !cap.stream.getTracks().includes(t)) t.stop(); });
+  if (host.native && (!cap || !cap.native)) { api.native.stop().catch(() => {}); host.native = null; }
   host.srcs = cap ? cap.srcs : [];
   host.audio = cap ? cap.audio : null;
   host.stream = cap ? cap.stream : null;
@@ -278,7 +295,7 @@ function setSources(cap) {
   updateTrackRates();
   const n = host.srcs.filter(x => x.kind === 'screen').length;
   const first = host.srcs[0];
-  $('#sourceSmall').textContent = !first ? 'Megosztott forrás' : first.kind === 'window' ? 'Megosztott ablak' : n > 1 ? 'Megosztott képernyők · követés mód' : 'Megosztott képernyő';
+  $('#sourceSmall').textContent = !first ? 'Megosztott forrás' : first.kind === 'window' ? 'Megosztott ablak' : (host.native ? 'Natív rögzítés · ' : '') + (n > 1 ? 'Megosztott képernyők · követés mód' : 'Megosztott képernyő');
   $('#sourceName').textContent = !first ? 'Kattints a kiválasztáshoz' : n > 1 ? `${n} monitor (${host.srcs.map(x => x.name).join(', ')})` : first.name;
   $('#sourceThumb').classList.toggle('on', !!first);
   updateHostUI();
@@ -288,16 +305,48 @@ function updatePreview() {
   const src = srcForMon(host.cursorMon);
   const pv = $('#localPreview');
   const cur = pv.srcObject && pv.srcObject.getVideoTracks()[0];
-  if (!src) { pv.srcObject = null; return; }
+  const nb = $('#nativeBadge');
+  if (nb) {
+    nb.classList.toggle('hidden', !host.native);
+    if (host.native) nb.innerHTML = `<b>Natív motor</b><span>${(host.native.encoder || '').replace(/</g, '')}</span><span>${src && src.mon ? src.mon.name + ' · ' + src.mon.rect.w + '×' + src.mon.rect.h : ''}</span>`;
+  }
+  pv.classList.toggle('hidden', !!host.native);
+  if (!src || !src.track) { pv.srcObject = null; return; }
   if (cur !== src.track) pv.srcObject = new MediaStream([src.track]);
 }
 
+const useNative = () => !!api.native && S.engine === 'native';
+
+// natív rögzítés indítása: nincs rendszerválasztó, minden monitor azonnal elérhető
+async function startNative() {
+  const mons = await loadMonitors();
+  const info = await api.native.start({ fps: +S.fps, bitrateKbps: Math.round(S.bitrate * 1000), maxHeight: S.res === 'native' ? 0 : +S.res, audio: !!S.audio, audioKbps: +S.audioBr });
+  host.native = info;
+  const ok = new Set(info.monitors || []);
+  const srcs = mons.filter(m => ok.has(m.id)).map(m => ({ kind: 'screen', track: null, mon: m, name: m.name, native: true }));
+  setSources({ srcs, audio: null, stream: null, native: true });
+  if (S.audio && !info.audio) toast('A rendszerhang rögzítése nem sikerült, csak kép megy', 'bad');
+  return info;
+}
+
 async function ensureCapture() {
-  if (!host.srcs.length) setSources(await captureAll());
+  if (!host.srcs.length) {
+    if (useNative()) {
+      try { await startNative(); return null; }
+      catch (e) { console.warn('natív motor', e); toast('A natív rögzítés nem indult el (' + e + '), böngészős módra váltok', 'bad'); }
+    }
+    setSources(await captureAll());
+  }
   return host.stream;
 }
 
 async function recapture() {
+  if (useNative()) {
+    for (const [id, p] of host.peers) if (!p.native) hostDropPeer(id);
+    if (!host.native) await startNative();
+    return;
+  }
+  for (const [id, p] of host.peers) if (p.native) hostDropPeer(id);
   const cap = await captureAll();
   setSources(cap);
   for (const p of host.peers.values()) {
@@ -317,19 +366,27 @@ function stopSharing() {
 // csak a ténylegesen nézett monitor(ok) rögzítése megy teljes FPS-sel, a többi 1 FPS-re lassul (sok CPU/GPU-t spórol)
 async function updateTrackRates() {
   const used = new Set([...host.peers.values()].map(p => p.src && p.src.track).filter(Boolean));
-  if (!used.size) { const s0 = srcForMon(host.cursorMon); if (s0) used.add(s0.track); }
+  if (!used.size) { const s0 = srcForMon(host.cursorMon); if (s0 && s0.track) used.add(s0.track); }
   for (const src of host.srcs) {
+    if (!src.track) continue;
     const want = used.has(src.track) ? 'full' : 'idle';
     if (src.rate === want) continue;
     src.rate = want;
-    const c = want === 'full' ? captureConstraints() : { frameRate: { max: 1 } };
-    await src.track.applyConstraints(c).catch(e => console.warn('applyConstraints', e));
+    if (want === 'full') {
+      // minimum FPS: álló képnél is folyamatosan jönnek képkockák, így a vevő puffere nem nő meg a szaggatott érkezéstől
+      const c = captureConstraints();
+      const withMin = { ...c, frameRate: { ...c.frameRate, min: Math.min(30, +S.fps) } };
+      await src.track.applyConstraints(withMin).catch(() => src.track.applyConstraints(c)).catch(e => console.warn('applyConstraints', e));
+    } else {
+      await src.track.applyConstraints({ frameRate: { max: 1 } }).catch(e => console.warn('applyConstraints', e));
+    }
   }
 }
 
 function peerShow(p, src) {
   if (!src || p.src === src) return;
   p.src = src;
+  if (p.native) { if (src.mon) api.native.source(p.id, src.mon.id).catch(e => console.warn(e)); sendMons(p); return; }
   updateTrackRates();
   p.video.sender.replaceTrack(src.track).catch(e => console.warn(e));
   sendMons(p);
@@ -370,6 +427,7 @@ function preferCodec(transceiver) {
 }
 
 async function applyEncoding(p) {
+  if (p.native) { await api.native.config(Math.round(S.bitrate * 1000), +S.fps).catch(() => {}); return; }
   try {
     const vp = p.video.sender.getParameters();
     if (!vp.encodings || !vp.encodings.length) vp.encodings = [{}];
@@ -385,8 +443,56 @@ async function applyEncoding(p) {
   } catch (e) { console.warn('audio setParameters', e); }
 }
 
+function makeOnInput(p) {
+  return e => {
+    let ev; try { ev = JSON.parse(e.data); } catch { return; }
+    if (!ev || typeof ev.t !== 'string') return;
+    // monitorváltás nézéshez nem kell vezérlési engedély
+    if (ev.t === 'mon') { p.follow = false; peerShow(p, srcForMon(ev.id)); sendMons(p); return; }
+    if (ev.t === 'follow') { p.follow = true; const s0 = srcForMon(host.cursorMon); if (s0 === p.src) sendMons(p); else peerShow(p, s0); return; }
+    if (!p.control) return;
+    api.inputOn(ev, targetFor(p.src));
+  };
+}
+
+// natív küldő: a kapcsolat a Rust oldalon él, az adatcsatornákat itt egy kis helyettesítő objektum képviseli
+async function hostCreateNativePeer(viewerId, name) {
+  const src0 = srcForMon(host.cursorMon);
+  const chan = label => ({ label, readyState: 'connecting', onmessage: null, onopen: null, onclose: null, send(d) { if (this.readyState === 'open') api.native.send(viewerId, label, d).catch(() => {}); } });
+  const ctl = chan('ctl'), mv = chan('mv');
+  const p = { id: viewerId, native: true, ctl, mv, name, control: S.allowControl, src: src0, follow: true, last: null };
+  host.peers.set(viewerId, p);
+  ctl.onmessage = mv.onmessage = makeOnInput(p);
+  ctl.onopen = () => { sendPerm(p); sendMons(p); ctl.send(JSON.stringify({ t: 'busy', on: host.busy })); };
+  ctl.onclose = () => api.releaseAll();
+  updateHostUI();
+  await hostOfferNative(viewerId, false);
+}
+
+async function hostOfferNative(viewerId, restart) {
+  const p = host.peers.get(viewerId);
+  if (!p) return;
+  const sdp = await api.native.offer(viewerId, iceServers, p.src && p.src.mon ? p.src.mon.id : 0, restart);
+  signal.send({ type: 'signal', to: viewerId, data: { sdp: { type: 'offer', sdp }, opts: { bitrate: S.bitrate, audioBr: S.audioBr }, name: S.name } });
+}
+
+if (api.native) {
+  const np = v => { const p = host.peers.get(v); return p && p.native ? p : null; };
+  api.native.on('native-ice', ({ viewer, candidate }) => { if (np(viewer)) signal.send({ type: 'signal', to: viewer, data: { candidate } }); });
+  api.native.on('native-dc-open', ({ viewer, label }) => { const p = np(viewer); if (!p || !p[label]) return; p[label].readyState = 'open'; p[label].onopen && p[label].onopen(); });
+  api.native.on('native-dc-close', ({ viewer, label }) => { const p = np(viewer); if (!p || !p[label]) return; p[label].readyState = 'closed'; p[label].onclose && p[label].onclose(); });
+  api.native.on('native-dc', ({ viewer, label, data }) => { const p = np(viewer); if (p && p[label] && p[label].onmessage) p[label].onmessage({ data }); });
+  api.native.on('native-state', ({ viewer, state }) => {
+    const p = np(viewer);
+    if (!p) return;
+    if (state === 'connected' && !p.wasConnected) { p.wasConnected = true; toast(`${p.name || fmtId(viewer)} csatlakozott`, 'ok'); }
+    if (state === 'failed') hostOfferNative(viewer, true).catch(() => {});
+  });
+}
+
 async function hostCreatePeer(viewerId, name) {
   const stream = await ensureCapture();
+  if (host.native) return hostCreateNativePeer(viewerId, name);
   const src0 = srcForMon(host.cursorMon);
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
   // külön streamben megy a kép és a hang: így a kép nem vár a hang pufferére (kisebb késleltetés)
@@ -402,18 +508,10 @@ async function hostCreatePeer(viewerId, name) {
   // vezérlő csatornák: kattintás/billentyű megbízhatóan és sorrendben, egérmozgás a lehető leggyorsabban (nem ismétel)
   const ctl = pc.createDataChannel('ctl', { ordered: true });
   const mv = pc.createDataChannel('mv', { ordered: false, maxRetransmits: 0 });
-  const p = { pc, video, audio, ctl, mv, name, control: S.allowControl, src: src0, follow: true, pending: [], last: null };
+  const p = { id: viewerId, pc, video, audio, ctl, mv, name, control: S.allowControl, src: src0, follow: true, pending: [], last: null };
   host.peers.set(viewerId, p);
   updateTrackRates();
-  const onInput = e => {
-    let ev; try { ev = JSON.parse(e.data); } catch { return; }
-    if (!ev || typeof ev.t !== 'string') return;
-    // monitorváltás nézéshez nem kell vezérlési engedély
-    if (ev.t === 'mon') { p.follow = false; peerShow(p, srcForMon(ev.id)); sendMons(p); return; }
-    if (ev.t === 'follow') { p.follow = true; const s0 = srcForMon(host.cursorMon); if (s0 === p.src) sendMons(p); else peerShow(p, s0); return; }
-    if (!p.control) return;
-    api.inputOn(ev, targetFor(p.src));
-  };
+  const onInput = makeOnInput(p);
   ctl.onmessage = onInput;
   mv.onmessage = onInput;
   ctl.onopen = () => { sendPerm(p); sendMons(p); ctl.send(JSON.stringify({ t: 'busy', on: host.busy })); };
@@ -442,7 +540,7 @@ function hostDropPeer(viewerId, notify = true) {
   const p = host.peers.get(viewerId);
   if (!p) return;
   if (notify) signal.send({ type: 'hangup', to: viewerId });
-  p.pc.close();
+  if (p.native) api.native.close(viewerId).catch(() => {}); else p.pc.close();
   host.peers.delete(viewerId);
   updateTrackRates();
   api.releaseAll();
@@ -551,6 +649,11 @@ signal.on('signal', async msg => {
   const d = msg.data || {};
   // host oldal: válasz és jelöltek a nézőtől
   const hp = host.peers.get(msg.from);
+  if (hp && hp.native) {
+    if (d.sdp) await api.native.answer(msg.from, d.sdp.sdp).catch(e => console.warn('natív válasz', e));
+    else if (d.candidate) api.native.candidate(msg.from, d.candidate).catch(() => {});
+    return;
+  }
   if (hp) {
     if (d.sdp) { await hp.pc.setRemoteDescription(d.sdp); for (const c of hp.pending.splice(0)) await hp.pc.addIceCandidate(c).catch(() => {}); }
     else if (d.candidate) { if (hp.pc.remoteDescription) hp.pc.addIceCandidate(d.candidate).catch(() => {}); else hp.pending.push(d.candidate); }
@@ -731,9 +834,10 @@ addEventListener('blur', () => { if (view.control) ctlSend({ t: 'rel' }); });
 async function readStats(pc, kind, prevRef) {
   const r = await pc.getStats();
   const out = {};
-  let rtp, pair, local, codec;
+  let rtp, pair, local, codec, msrc;
   r.forEach(s => {
     if (s.type === kind && s.kind === 'video') rtp = s;
+    if (s.type === 'media-source' && s.kind === 'video') msrc = s;
     if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
   });
   if (!pair) r.forEach(s => { if (s.type === 'transport' && s.selectedCandidatePairId) pair = r.get(s.selectedCandidatePairId); });
@@ -760,18 +864,24 @@ async function readStats(pc, kind, prevRef) {
   } else {
     out.limit = rtp.qualityLimitationReason || 'none';
     out.encoder = rtp.encoderImplementation || '';
+    out.capFps = msrc && msrc.framesPerSecond != null ? Math.round(msrc.framesPerSecond) : null;
     prevRef.last = { bytes, ts: rtp.timestamp };
   }
   return out;
 }
 
 function latClass(ms) { return ms == null ? '' : ms < 80 ? 'lat-good' : ms < 160 ? 'lat-mid' : 'lat-bad'; }
-const hwLabel = impl => /MediaFoundation|D3D|NVENC|QSV|AMF|VAAPI|VideoToolbox|External/i.test(impl) ? 'hardveres' : impl ? 'szoftveres' : '—';
+const hwLabel = impl => /hardveres|MediaFoundation|D3D|NVENC|NVIDIA|QSV|Quick Sync|AMF|AMD|MFT|VAAPI|VideoToolbox|External/i.test(impl) ? 'hardveres' : impl ? 'szoftveres' : '—';
 
 function startViewerStats() {
   clearInterval(view.statsT);
   view.statsT = setInterval(async () => {
     if (!view.pc) return;
+    // a jitter puffer célt folyamatosan nullán tartjuk (újratárgyalás után a böngésző visszaállíthatja)
+    for (const r of view.pc.getReceivers()) {
+      try { if (r.jitterBufferTarget !== 0) r.jitterBufferTarget = 0; } catch {}
+      try { r.playoutDelayHint = 0; } catch {}
+    }
     const s = await readStats(view.pc, 'inbound-rtp', view).catch(() => null);
     if (!s) return;
     const lat = s.latency != null ? `${s.latency} ms` : '—';
@@ -785,7 +895,7 @@ function startViewerStats() {
       ['Jitter puffer', s.jb + ' ms'], ['Dekódolás', s.dec + ' ms'], ['Csomagvesztés', s.loss], ['Útvonal', s.route],
     ];
     const h = view.hstats;
-    if (h) rows.push(['Fő gép kódoló', `${h.enc}${h.encName ? ' · ' + h.encName.replace(/\s*\(.*\)/, '').slice(0, 24) : ''}`], ['Fő gép FPS', h.fps], ['Fő gép korlát', LIMITS[h.limit] || h.limit]);
+    if (h) rows.push(['Fő gép kódoló', `${h.enc}${h.encName ? ' · ' + h.encName.replace(/\s*\(.*\)/, '').slice(0, 24) : ''}`], ['Fő gép FPS (rögzítés / küldés)', `${h.capFps ?? '—'} / ${h.fps}`], ['Fő gép korlát', LIMITS[h.limit] || h.limit]);
     $('#statsPanel').innerHTML = rows.map(([k, v]) => `<span>${k}</span>${String(v).startsWith('<b') ? v : `<b>${v}</b>`}`).join('');
   }, 1000);
 }
@@ -794,24 +904,24 @@ const LIMITS = { none: 'nincs', bandwidth: 'sávszélesség', cpu: 'processzor',
 setInterval(async () => {
   let firstStats = null;
   for (const p of host.peers.values()) {
-    const s = await readStats(p.pc, 'outbound-rtp', p).catch(() => null);
+    const s = p.native ? await api.native.stats(p.id).then(x => ({ ...x, codec: 'H264' })).catch(() => null) : await readStats(p.pc, 'outbound-rtp', p).catch(() => null);
     if (!s) continue;
     if (!firstStats) firstStats = s;
     // ha a kódoló nem bírja (processzor-korlát), automatikusan csökkentjük a felbontást, hogy az FPS megmaradjon
-    p.cpuHits = s.limit === 'cpu' ? (p.cpuHits || 0) + 1 : 0;
+    p.cpuHits = s.limit === 'cpu' && !p.native ? (p.cpuHits || 0) + 1 : 0;
     if (p.cpuHits >= 3 && (p.scale || 1) < 3 && S.preset !== 'quality') {
       p.cpuHits = 0;
       p.scale = Math.min(3, (p.scale || 1) * 1.5);
       applyEncoding(p);
       toast(`A gép nem bírja a teljes felbontást – csökkentve (1/${p.scale.toFixed(1)}) a folyamatos FPS-ért`);
     }
-    if (p.ctl && p.ctl.readyState === 'open') p.ctl.send(JSON.stringify({ t: 'hstats', enc: hwLabel(s.encoder), encName: s.encoder || '', limit: s.limit, fps: Math.round(s.fps), res: s.res }));
+    if (p.ctl && p.ctl.readyState === 'open') p.ctl.send(JSON.stringify({ t: 'hstats', enc: hwLabel(s.encoder), encName: s.encoder || '', limit: s.limit, fps: Math.round(s.fps), capFps: s.capFps, res: s.res }));
   }
   const s = firstStats;
   if (!s) return;
   const limits = LIMITS;
   $('#hostStats').innerHTML = [
-    ['Felbontás', s.res], ['FPS', Math.round(s.fps)], ['Bitráta', s.bitrate ? fmtBits(s.bitrate) : '—'], ['Ping', s.rtt != null ? s.rtt + ' ms' : '—'],
+    ['Felbontás', s.res], ['FPS', (s.capFps != null ? s.capFps + ' / ' : '') + Math.round(s.fps)], ['Bitráta', s.bitrate ? fmtBits(s.bitrate) : '—'], ['Ping', s.rtt != null ? s.rtt + ' ms' : '—'],
     ['Kodek', s.codec], ['Kódoló', hwLabel(s.encoder)], ['Korlát', limits[s.limit] || s.limit], ['Útvonal', s.route],
   ].map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join('');
 }, 1000);
@@ -889,7 +999,11 @@ $('#clearRecent').onclick = () => { localStorage.removeItem('gs.recent'); render
 
 // forrás kiválasztása: a rendszer választója nyílik meg
 $('#pickSource').onclick = async () => {
-  try { host.srcs.length ? await recapture() : setSources(await captureAll()); toast('Forrás kiválasztva', 'ok'); }
+  try {
+    if (useNative() && !host.native) { const i = await startNative().catch(e => { toast('A natív rögzítés nem indult el (' + e + '), böngészős mód', 'bad'); return null; }); if (i) { toast('Natív rögzítés: ' + (i.encoder || ''), 'ok'); return; } }
+    else if (host.native) { toast('Natív rögzítés fut: minden monitor elérhető, a néző választhat', 'ok'); return; }
+    host.srcs.length ? await recapture() : setSources(await captureAll()); toast('Forrás kiválasztva', 'ok');
+  }
   catch (e) { if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') toast('Forrásválasztás sikertelen: ' + e.message, 'bad'); }
 };
 $$('[data-close]').forEach(b => b.onclick = () => closeModal(b.closest('.modal')));
@@ -927,6 +1041,12 @@ function bindSettings() {
 
   const sel = (id, key, num) => { const el = $(id); el.value = String(S[key]); el.onchange = () => { S[key] = num ? +el.value : el.value; onQualityChange(); }; };
   sel('#setRes', 'res'); sel('#setFps', 'fps', true); sel('#setCodec', 'codec');
+  const eng = $('#setEngine');
+  if (eng) {
+    if (!api.native) { eng.value = 'browser'; eng.disabled = true; }
+    else eng.value = S.engine;
+    eng.onchange = () => { S.engine = eng.value; saveSettings(); if (host.srcs.length) toast('A rögzítő motor a következő megosztáskor vált'); };
+  }
   const rng = (id, out, key, fmt) => {
     const el = $(id); el.value = S[key]; $(out).textContent = fmt(S[key]); FX.fillRange(el);
     el.oninput = () => { S[key] = +el.value; $(out).textContent = fmt(S[key]); };
@@ -959,7 +1079,8 @@ function onQualityChange() {
   clearTimeout(qT);
   qT = setTimeout(async () => {
     if (!host.srcs.length) return;
-    for (const src of host.srcs) { src.track.contentHint = PRESETS[S.preset].hint; src.rate = null; }
+    if (host.native) api.native.config(Math.round(S.bitrate * 1000), +S.fps).catch(() => {});
+    for (const src of host.srcs) { if (!src.track) continue; src.track.contentHint = PRESETS[S.preset].hint; src.rate = null; }
     await updateTrackRates();
     for (const p of host.peers.values()) await applyEncoding(p);
     toast('Minőségi beállítások alkalmazva', 'ok');
