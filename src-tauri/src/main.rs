@@ -168,52 +168,97 @@ fn status() -> input::Status {
     input::status()
 }
 
-/// Frissítés telepítése: letöltés (Windows beépített curl.exe), majd egy kis segédszkript
-/// kicseréli az .exe-t, amint az app bezárult, és újraindítja.
+/// Frissítés telepítése: letöltés (Windows beépített curl.exe) a program mellé, majd csere.
+/// A futó .exe-t a Windows nem engedi felülírni, de átnevezni igen: GlassShare.exe → GlassShare.old.exe,
+/// az új fájl → GlassShare.exe, végül az új verzió elindul, a régi kilép. (A .old fájlt a következő indulás törli.)
 #[tauri::command]
 async fn install_update(app: tauri::AppHandle, url: String) -> Result<(), String> {
     if !url.starts_with("https://github.com/") && !url.starts_with("https://objects.githubusercontent.com/") {
         return Err("Csak GitHubról lehet frissíteni".into());
     }
+    let r = tauri::async_runtime::spawn_blocking(move || do_update(&url)).await.map_err(|e| e.to_string())?;
+    match r {
+        Ok(exe) => {
+            log::info!("frissítés: új verzió indítása: {}", exe.display());
+            let mut c = std::process::Command::new(&exe);
+            c.current_dir(exe.parent().unwrap_or(std::path::Path::new(".")));
+            if let Err(e) = c.spawn() {
+                log::warn!("frissítés: az új verzió nem indult el: {e}");
+                return Err(format!("A frissítés feltelepült, de nem sikerült elindítani: {e}. Indítsd el kézzel."));
+            }
+            input::release_all();
+            app.exit(0);
+            Ok(())
+        }
+        Err(e) => {
+            log::warn!("frissítés sikertelen: {e}");
+            Err(e)
+        }
+    }
+}
+
+fn do_update(url: &str) -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let tmp_dir = std::env::temp_dir();
-    let new_exe = tmp_dir.join(format!("GlassShare-update-{}.exe", std::process::id()));
+    let exe = std::fs::canonicalize(&exe).map(|p| {
+        // a \\?\ előtagot levágjuk, hogy a cmd/Explorer is értse
+        let s = p.display().to_string();
+        std::path::PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+    }).unwrap_or(exe);
+    let dir = exe.parent().ok_or("ismeretlen programmappa")?.to_path_buf();
+    let name = exe.file_name().ok_or("ismeretlen programnév")?.to_string_lossy().to_string();
+    let stem = name.trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+    let new_exe = dir.join(format!("{stem}.new.exe"));
+    let old_exe = dir.join(format!("{stem}.old.exe"));
+    log::info!("frissítés: {url} → {}", new_exe.display());
+    let _ = std::fs::remove_file(&new_exe);
     let mut cmd = std::process::Command::new("curl.exe");
-    cmd.args(["-L", "--fail", "--silent", "--show-error", "-o"]).arg(&new_exe).arg(&url);
+    cmd.args(["-L", "--fail", "--silent", "--show-error", "--retry", "2", "-o"]).arg(&new_exe).arg(url);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let out = cmd.output().map_err(|e| format!("Letöltés sikertelen: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("Letöltés sikertelen (curl.exe): {e}"))?;
     if !out.status.success() {
+        let _ = std::fs::remove_file(&new_exe);
         return Err(format!("Letöltés sikertelen: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let bytes = std::fs::read(&new_exe).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&new_exe).map_err(|e| format!("A letöltött fájl nem olvasható (írható a programmappa?): {e}"))?;
     if bytes.len() < 1_000_000 || &bytes[..2] != b"MZ" {
         let _ = std::fs::remove_file(&new_exe);
         return Err("A letöltött fájl nem érvényes program".into());
     }
-    let script = tmp_dir.join(format!("glassshare-update-{}.cmd", std::process::id()));
-    let pid = std::process::id();
-    let body = format!(
-        "@echo off\r\n:wait\r\ntasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n\
-         move /Y \"{new}\" \"{exe}\" >nul\r\nstart \"\" \"{exe}\"\r\ndel \"%~f0\"\r\n",
-        new = new_exe.display(),
-        exe = exe.display()
-    );
-    std::fs::write(&script, body).map_err(|e| e.to_string())?;
-    let mut c = std::process::Command::new("cmd.exe");
-    c.arg("/C").arg(&script);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000 | 0x0000_0008); // CREATE_NO_WINDOW | DETACHED_PROCESS
+    log::info!("frissítés: letöltve {} bájt", bytes.len());
+    let _ = std::fs::remove_file(&old_exe);
+    std::fs::rename(&exe, &old_exe).map_err(|e| {
+        let _ = std::fs::remove_file(&new_exe);
+        format!("A régi verziót nem sikerült félretenni: {e}")
+    })?;
+    if let Err(e) = std::fs::rename(&new_exe, &exe) {
+        // visszaállítás
+        let _ = std::fs::rename(&old_exe, &exe);
+        return Err(format!("Az új verziót nem sikerült a helyére tenni: {e}"));
     }
-    c.spawn().map_err(|e| e.to_string())?;
-    input::release_all();
-    app.exit(0);
-    Ok(())
+    log::info!("frissítés: csere kész");
+    Ok(exe)
+}
+
+/// induláskor a korábbi frissítésből megmaradt régi .exe törlése
+fn cleanup_old_update() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) {
+            let stem = name.to_string_lossy().trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+            for f in [format!("{stem}.old.exe"), format!("{stem}.new.exe")] {
+                let p = dir.join(f);
+                for _ in 0..20 {
+                    if !p.exists() || std::fs::remove_file(&p).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -223,6 +268,7 @@ fn release_all() {
 
 fn main() {
     init_log();
+    std::thread::spawn(cleanup_old_update);
     input::start_local_watch();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![

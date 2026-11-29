@@ -1,6 +1,6 @@
 [package]
 name = "glassshare"
-version = "3.0.0"
+version = "3.0.1"
 description = "GlassShare – alacsony késleltetésű képernyőmegosztás és távvezérlés"
 edition = "2021"
 
