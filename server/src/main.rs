@@ -1,4 +1,5 @@
-// GlassShare jelzőszerver
+// GlassShare / GlassCam jelzőszerver
+// A /cam címen a GlassCam telefonos oldalát is kiszolgálja (a telefon böngészőjéből így HTTPS-en fut).
 // Csak a kapcsolatfelvételhez kell (azonosítók, ajánlat/válasz, ICE jelöltek).
 // A kép, a hang és a vezérlés NEM megy át rajta: az közvetlenül (P2P) vagy TURN-ön keresztül folyik.
 //
@@ -20,6 +21,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
+
+const CAM_HTML: &str = include_str!("../static/cam.html");
+const CAM_MANIFEST: &str = include_str!("../static/manifest.webmanifest");
+const CAM_ICON: &str = include_str!("../static/icon.svg");
 
 struct Client {
     tx: mpsc::UnboundedSender<Message>,
@@ -83,8 +88,27 @@ async fn handle(stream: TcpStream, clients: Clients) {
     };
     let head = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
     if !head.contains("upgrade: websocket") {
+        // GlassCam telefonos oldal
+        let path = head.split_whitespace().nth(1).unwrap_or("/").split(['?', '#']).next().unwrap_or("/").to_string();
+        let page: Option<(&str, &[u8])> = match path.as_str() {
+            "/cam" | "/cam/" | "/cam/index.html" => Some(("text/html; charset=utf-8", CAM_HTML.as_bytes())),
+            "/cam/manifest.webmanifest" => Some(("application/manifest+json", CAM_MANIFEST.as_bytes())),
+            "/cam/icon.svg" => Some(("image/svg+xml", CAM_ICON.as_bytes())),
+            _ => None,
+        };
+        if let Some((ctype, body)) = page {
+            // a teljes kérést elolvassuk, hogy a kapcsolat szépen záruljon
+            let mut s = stream;
+            let mut sink = vec![0u8; n];
+            let _ = tokio::io::AsyncReadExt::read(&mut s, &mut sink).await;
+            let hdr = format!("HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\ncache-control: no-cache\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n", body.len());
+            let _ = s.write_all(hdr.as_bytes()).await;
+            let _ = s.write_all(body).await;
+            let _ = s.shutdown().await;
+            return;
+        }
         let online = clients.lock().unwrap().len();
-        let body = json!({ "ok": true, "name": "GlassShare signaling", "online": online }).to_string();
+        let body = json!({ "ok": true, "name": "GlassShare signaling", "cam": "/cam", "online": online }).to_string();
         let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
         let mut s = stream;
         let _ = s.write_all(resp.as_bytes()).await;

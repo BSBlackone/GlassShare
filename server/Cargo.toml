@@ -1,8 +1,8 @@
 [package]
 name = "glassshare-server"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
-description = "GlassShare jelzőszerver – összeköti a gépeket az interneten"
+description = "GlassShare / GlassCam jelzőszerver – összeköti a gépeket (és a telefont) az interneten"
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
