@@ -156,7 +156,8 @@ impl Peer {
         let peer = Arc::new(Peer { id: id.clone(), pc: pc.clone(), mon_tx, dcs: Mutex::new(HashMap::new()), st: st.clone(), shared: shared.clone() });
 
         // adatcsatornák: "ctl" megbízható/sorrendben, "mv" a leggyorsabb (nem ismétel)
-        for (label, ordered, rexmit) in [("ctl", true, None), ("mv", false, Some(0u16))] {
+        // "mic": a néző mikrofonja (bináris Opus csomagok) → virtuális mikrofon
+        for (label, ordered, rexmit) in [("ctl", true, None), ("mv", false, Some(0u16)), ("mic", false, Some(0u16))] {
             let dc = pc
                 .create_data_channel(label, Some(RTCDataChannelInit { ordered: Some(ordered), max_retransmits: rexmit, ..Default::default() }))
                 .await?;
@@ -178,7 +179,11 @@ impl Peer {
             let v = id.clone();
             let l = label.to_string();
             dc.on_message(Box::new(move |msg| {
-                if let Ok(s) = std::str::from_utf8(&msg.data) {
+                if l == "mic" {
+                    if !msg.is_string {
+                        crate::mic::push(&msg.data);
+                    }
+                } else if let Ok(s) = std::str::from_utf8(&msg.data) {
                     em.emit("native-dc", json!({ "viewer": v, "label": l, "data": s }));
                 }
                 Box::pin(async {})

@@ -3,6 +3,7 @@
 //! A néző oldal változatlan: a böngésző/WebView beépített WebRTC-je fogadja a folyamot.
 
 pub mod h264;
+pub mod mic;
 mod opus;
 mod rtc;
 #[cfg(not(windows))]

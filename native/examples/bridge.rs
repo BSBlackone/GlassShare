@@ -47,6 +47,8 @@ async fn main() {
                         "source" => { println!("SOURCE {}", a["mon"]); eng.set_source(&s("viewer"), a["mon"].as_u64().unwrap_or(0) as u32).await.map(|_| Value::Null) }
                         "stats" => eng.stats(&s("viewer")).await,
                         "config" => { eng.set_config(a["bitrate"].as_u64().unwrap_or(8000) as u32, a["fps"].as_u64().unwrap_or(60) as u32); Ok(Value::Null) }
+                        "micStatus" => Ok(gs_native::mic::status()),
+                        "micPacket" => { let d: Vec<u8> = serde_json::from_value(a["data"].clone()).unwrap_or_default(); gs_native::mic::push(&d); Ok(Value::Null) }
                         _ => Err("unknown".into()),
                     };
                     let _ = otx.send(match r { Ok(v) => json!({"id": id, "ok": v}), Err(e) => json!({"id": id, "err": e}) });

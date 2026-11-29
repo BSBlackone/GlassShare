@@ -112,6 +112,29 @@ async fn native_config(app: tauri::AppHandle, bitrate: u32, fps: u32) {
     engine(&app).set_config(bitrate, fps);
 }
 
+// a néző mikrofonja (böngészős motorral futó fő gépnél a JS adja át a csomagokat)
+#[tauri::command]
+fn mic_packet(data: Vec<u8>) {
+    gs_native::mic::push(&data);
+}
+#[tauri::command]
+fn mic_status() -> serde_json::Value {
+    gs_native::mic::status()
+}
+/// csak a VB-Audio letöltőoldalát nyitjuk meg
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://vb-audio.com/") {
+        return Err("nem engedélyezett cím".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe").arg(&url).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct AppInfo {
     hostname: String,
@@ -273,7 +296,8 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             app_info, monitors, window_rect, set_target, send_input, send_inputs, send_input_on, status, release_all, install_update,
-            native_start, native_stop, native_offer, native_answer, native_candidate, native_close, native_send, native_source, native_stats, native_config
+            native_start, native_stop, native_offer, native_answer, native_candidate, native_close, native_send, native_source, native_stats, native_config,
+            mic_packet, mic_status, open_url
         ])
         .on_window_event(|_w, ev| {
             if let tauri::WindowEvent::Destroyed = ev {

@@ -2,6 +2,7 @@
 mod audio;
 mod capture;
 mod mfenc;
+pub(crate) mod micout;
 
 pub use audio::start_audio;
 pub use capture::start_video;

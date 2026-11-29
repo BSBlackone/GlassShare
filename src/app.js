@@ -21,6 +21,9 @@ const api = TAURI ? (() => {
     status: () => inv('status'),
     releaseAll: () => inv('release_all'),
     installUpdate: url => inv('install_update', { url }),
+    micPacket: data => inv('mic_packet', { data: Array.from(data) }),
+    micStatus: () => inv('mic_status'),
+    openUrl: url => inv('open_url', { url }),
     onWinState() {},
     // natív motor: DXGI rögzítés + hardveres kódoló + saját WebRTC küldő (Rust)
     native: {
@@ -47,12 +50,15 @@ const api = TAURI ? (() => {
   status: async () => ({ cursor: window.__cursor ?? 0, local_active: !!window.__busy }),
   inputOn: async (ev, target) => { (window.__inputLog = window.__inputLog || []).push({ ...ev, target }); },
   windowRect: async () => null, setTarget: async () => {}, input: async ev => { (window.__inputLog = window.__inputLog || []).push(ev); }, releaseAll: async () => {},
+  micPacket: async data => { if (window.__native && window.__native.micPacket) return window.__native.micPacket(Array.from(data)); window.__micPkts = (window.__micPkts || 0) + 1; },
+  micStatus: async () => window.__native && window.__native.micStatus ? window.__native.micStatus() : (window.__micStatus || { device: null, running: false, packets: window.__micPkts || 0 }),
+  openUrl: async url => { window.open(url, '_blank'); },
 };
 
 /* ================= beállítások ================= */
 const DEFAULTS = {
   server: 'wss://glassshare-signal.onrender.com', preset: 'balanced', res: 'native', fps: 60, bitrate: 20,
-  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true, updateRepo: 'Blackone111/GlassShare', engine: 'native',
+  codec: 'H264', audioBr: 320, fx: true, tilt: true, name: '', audio: true, allowControl: true, multiMon: true, updateRepo: 'Blackone111/GlassShare', engine: 'native', micId: '',
 };
 const S = Object.assign({}, DEFAULTS, safeJSON(localStorage.getItem('gs.settings')) || {});
 // régi alapértelmezett cím → új (Render) alapértelmezett
@@ -443,12 +449,28 @@ async function applyEncoding(p) {
   } catch (e) { console.warn('audio setParameters', e); }
 }
 
+/* ===== néző mikrofonja – fő gép oldal ===== */
+async function micHostStatus() { try { return await api.micStatus(); } catch { return { device: null }; } }
+async function sendMicDev(p) {
+  const st = await micHostStatus();
+  if (p.ctl && p.ctl.readyState === 'open') p.ctl.send(JSON.stringify({ t: 'micdev', ok: !!st.device, name: st.device || '' }));
+}
+async function onViewerMic(p, on) {
+  const who = p.name || fmtId(p.id);
+  if (!on) { toast(`${who} kikapcsolta a mikrofonját`); return; }
+  const st = await micHostStatus();
+  if (st.device) toast(`${who} mikrofonja élő – a programokban válaszd a „CABLE Output” mikrofont`, 'ok');
+  else toast(`${who} bekapcsolta a mikrofonját, de nincs VB-CABLE telepítve (Beállítások → Mikrofon)`, 'bad');
+  refreshMicHost();
+}
+
 function makeOnInput(p) {
   return e => {
     let ev; try { ev = JSON.parse(e.data); } catch { return; }
     if (!ev || typeof ev.t !== 'string') return;
     // monitorváltás nézéshez nem kell vezérlési engedély
     if (ev.t === 'mon') { p.follow = false; peerShow(p, srcForMon(ev.id)); sendMons(p); return; }
+    if (ev.t === 'mic') { onViewerMic(p, !!ev.on); return; }
     if (ev.t === 'follow') { p.follow = true; const s0 = srcForMon(host.cursorMon); if (s0 === p.src) sendMons(p); else peerShow(p, s0); return; }
     if (!p.control) return;
     api.inputOn(ev, targetFor(p.src));
@@ -463,7 +485,7 @@ async function hostCreateNativePeer(viewerId, name) {
   const p = { id: viewerId, native: true, ctl, mv, name, control: S.allowControl, src: src0, follow: true, last: null };
   host.peers.set(viewerId, p);
   ctl.onmessage = mv.onmessage = makeOnInput(p);
-  ctl.onopen = () => { sendPerm(p); sendMons(p); ctl.send(JSON.stringify({ t: 'busy', on: host.busy })); };
+  ctl.onopen = () => { sendPerm(p); sendMons(p); ctl.send(JSON.stringify({ t: 'busy', on: host.busy })); sendMicDev(p); };
   ctl.onclose = () => api.releaseAll();
   updateHostUI();
   await hostOfferNative(viewerId, false);
@@ -508,13 +530,17 @@ async function hostCreatePeer(viewerId, name) {
   // vezérlő csatornák: kattintás/billentyű megbízhatóan és sorrendben, egérmozgás a lehető leggyorsabban (nem ismétel)
   const ctl = pc.createDataChannel('ctl', { ordered: true });
   const mv = pc.createDataChannel('mv', { ordered: false, maxRetransmits: 0 });
+  // a néző mikrofonja: kis késleltetés, nem ismétel (a fő gép virtuális mikrofonjába megy)
+  const micCh = pc.createDataChannel('mic', { ordered: false, maxRetransmits: 0 });
+  micCh.binaryType = 'arraybuffer';
+  micCh.onmessage = e => { if (e.data instanceof ArrayBuffer) api.micPacket(new Uint8Array(e.data)).catch(() => {}); };
   const p = { id: viewerId, pc, video, audio, ctl, mv, name, control: S.allowControl, src: src0, follow: true, pending: [], last: null };
   host.peers.set(viewerId, p);
   updateTrackRates();
   const onInput = makeOnInput(p);
   ctl.onmessage = onInput;
   mv.onmessage = onInput;
-  ctl.onopen = () => { sendPerm(p); sendMons(p); ctl.send(JSON.stringify({ t: 'busy', on: host.busy })); };
+  ctl.onopen = () => { sendPerm(p); sendMons(p); ctl.send(JSON.stringify({ t: 'busy', on: host.busy })); sendMicDev(p); };
   ctl.onclose = () => api.releaseAll();
 
   pc.onicecandidate = e => { if (e.candidate) signal.send({ type: 'signal', to: viewerId, data: { candidate: e.candidate.toJSON() } }); };
@@ -619,6 +645,7 @@ function leaveViewer(notify) {
   clearTimeout(view.timer); clearInterval(view.statsT);
   setControl(false);
   if (view.pc) view.pc.close();
+  stopMic(false); view.micCh = null; view.micHost = null; $('#vbMicMenu').classList.add('hidden');
   view.pc = null; view.target = null; view.pending = []; view.last = null; view.ctl = view.mv = null; view.perm = false; view.mons = null; view.busy = false; renderMons();
   updateCtlBtn();
   rv.srcObject = null; ra.srcObject = null;
@@ -693,6 +720,10 @@ function createViewerPc(hostId) {
   pc.ondatachannel = e => {
     const ch = e.channel;
     if (ch.label === 'mv') view.mv = ch;
+    if (ch.label === 'mic') {
+      view.micCh = ch; ch.binaryType = 'arraybuffer';
+      ch.onclose = () => { if (view.micCh === ch) { view.micCh = null; stopMic(false); } };
+    }
     if (ch.label === 'ctl') {
       view.ctl = ch;
       ch.onmessage = m => {
@@ -709,6 +740,9 @@ function createViewerPc(hostId) {
           view.hstats = msg;
         } else if (msg.t === 'busy') {
           view.busy = !!msg.on; updateCtlBtn();
+        } else if (msg.t === 'micdev') {
+          view.micHost = { ok: !!msg.ok, name: msg.name || '' }; updateMicBtn();
+          if (mic.on) ctlSendAny({ t: 'mic', on: true });
         }
       };
     }
@@ -939,6 +973,187 @@ $('#vbStats').onclick = () => { $('#statsPanel').classList.toggle('hidden'); $('
 $('#vbFit').onclick = () => { rv.classList.toggle('cover'); $('#vbFit').classList.toggle('on'); };
 $('#vbMute').onclick = () => { ra.muted = !ra.muted; $('#vbMute').classList.toggle('muted', ra.muted); };
 $('#vbVol').oninput = e => { ra.volume = +e.target.value; ra.muted = ra.volume === 0; $('#vbMute').classList.toggle('muted', ra.muted); };
+
+/* ===== néző mikrofonja – néző oldal =====
+   a hang 48 kHz mono, 10 ms-os Opus csomagokban megy a 'mic' adatcsatornán (nem ismétel, nem vár) */
+const mic = { on: false, busy: false, stream: null, ac: null, node: null, src: null, enc: null, seq: 0, ts: 0, mode: '', lvlT: 0 };
+// 10 ms-os darabok: AudioWorklet (mic-worklet.js), ha nem tölthető be, ScriptProcessor
+async function micTap(ac, src, onFrame) {
+  try {
+    await ac.audioWorklet.addModule('mic-worklet.js');
+    const node = new AudioWorkletNode(ac, 'gs-mic', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+    node.port.onmessage = e => onFrame(e.data);
+    src.connect(node);
+    return node;
+  } catch (e) { console.warn('mic worklet', e); }
+  const node = ac.createScriptProcessor(256, 1, 1);
+  let b = new Float32Array(480), n = 0;
+  node.onaudioprocess = e => {
+    const c = e.inputBuffer.getChannelData(0);
+    for (let k = 0; k < c.length; k++) { b[n++] = c[k]; if (n === 480) { onFrame(b); b = new Float32Array(480); n = 0; } }
+  };
+  const mute = ac.createGain(); mute.gain.value = 0;
+  src.connect(node); node.connect(mute); mute.connect(ac.destination);
+  return node;
+}
+
+async function listMics(unlock) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
+  let d = (await navigator.mediaDevices.enumerateDevices()).filter(x => x.kind === 'audioinput');
+  // a nevek csak engedély után láthatók
+  if (unlock && d.length && !d.some(x => x.label)) {
+    try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach(t => t.stop()); } catch {}
+    d = (await navigator.mediaDevices.enumerateDevices()).filter(x => x.kind === 'audioinput');
+  }
+  return d.filter(x => x.deviceId !== 'communications');
+}
+const micLabel = (d, i) => d.deviceId === 'default' ? (d.label || 'Alapértelmezett') : (d.label || `Mikrofon ${i + 1}`);
+
+function sendMicPkt(kind, bytes) {
+  const ch = view.micCh;
+  if (!ch || ch.readyState !== 'open' || ch.bufferedAmount > 8000) return; // torlódáskor inkább eldobjuk, mint késleltetünk
+  const b = new Uint8Array(3 + bytes.byteLength);
+  b[0] = kind; b[1] = mic.seq & 255; b[2] = (mic.seq >> 8) & 255; mic.seq = (mic.seq + 1) & 65535;
+  b.set(bytes, 3);
+  ch.send(b);
+}
+
+async function startMic() {
+  if (mic.on || mic.busy) return;
+  if (!view.micCh || view.micCh.readyState !== 'open') { toast('A partner GlassShare verziója még nem fogad mikrofont – frissítsen 3.1.0-ra', 'bad'); return; }
+  mic.busy = true;
+  try {
+    const base = { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: S.micId ? { ...base, deviceId: { exact: S.micId } } : base }); }
+    catch (e) {
+      if (!S.micId || e.name === 'NotAllowedError') throw e;
+      // a mentett eszköz már nincs meg → alapértelmezett
+      stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+      toast('A kiválasztott mikrofon nem elérhető, az alapértelmezettet használom', 'bad');
+    }
+    const ac = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    const src = ac.createMediaStreamSource(stream);
+    let enc = null;
+    if ('AudioEncoder' in window) {
+      const cfg = { codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 64000, opus: { frameDuration: 10000, complexity: 8 } };
+      try {
+        if ((await AudioEncoder.isConfigSupported(cfg)).supported) {
+          enc = new AudioEncoder({
+            output: ch => { const a = new Uint8Array(ch.byteLength); ch.copyTo(a); sendMicPkt(1, a); },
+            error: e => { console.warn('opus kódoló', e); mic.enc = null; mic.mode = 'pcm'; },
+          });
+          enc.configure(cfg);
+        }
+      } catch (e) { console.warn('opus', e); enc = null; }
+    }
+    Object.assign(mic, { on: true, stream, ac, src, enc, ts: 0, mode: enc ? 'opus' : 'pcm' });
+    let peak = 0;
+    mic.node = await micTap(ac, src, f => {
+      if (!mic.on) return;
+      for (let i = 0; i < f.length; i += 8) { const v = Math.abs(f[i]); if (v > peak) peak = v; }
+      if (mic.enc && mic.enc.state === 'configured') {
+        mic.enc.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: f.length, numberOfChannels: 1, timestamp: mic.ts, data: f }));
+      } else {
+        const pcm = new Int16Array(f.length);
+        for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
+        sendMicPkt(2, new Uint8Array(pcm.buffer));
+      }
+      mic.ts += 10000;
+    });
+    if (ac.state === 'suspended') ac.resume().catch(() => {});
+    stream.getAudioTracks()[0].onended = () => { stopMic(true); toast('A mikrofon leállt (eszköz eltávolítva?)', 'bad'); };
+    mic.lvlT = setInterval(() => { $('#vbMic').classList.toggle('speaking', peak > 0.06); peak = 0; }, 150);
+    ctlSendAny({ t: 'mic', on: true });
+    if (view.micHost && !view.micHost.ok) toast('A fő gépen nincs VB-CABLE telepítve, ott nem jelenik meg mikrofonként', 'bad');
+    else toast(`Mikrofon bekapcsolva: ${stream.getAudioTracks()[0].label || 'alapértelmezett'}`, 'ok');
+  } catch (e) {
+    console.warn('mikrofon', e);
+    toast(e && e.name === 'NotAllowedError' ? 'A mikrofon használata nincs engedélyezve' : 'A mikrofon nem indítható: ' + (e && e.message || e), 'bad');
+    stopMic(false);
+  } finally { mic.busy = false; updateMicBtn(); }
+}
+
+function stopMic(notify) {
+  const was = mic.on;
+  clearInterval(mic.lvlT);
+  try { mic.enc && mic.enc.state !== 'closed' && mic.enc.close(); } catch {}
+  try { mic.src && mic.src.disconnect(); } catch {}
+  if (mic.node) { if (mic.node.port) mic.node.port.onmessage = null; mic.node.onaudioprocess = null; try { mic.node.disconnect(); } catch {} }
+  if (mic.stream) mic.stream.getTracks().forEach(t => { t.onended = null; t.stop(); });
+  if (mic.ac) mic.ac.close().catch(() => {});
+  Object.assign(mic, { on: false, stream: null, ac: null, node: null, src: null, enc: null, mode: '' });
+  if (was && notify) ctlSendAny({ t: 'mic', on: false });
+  updateMicBtn();
+}
+
+async function restartMic() { if (mic.on) { stopMic(false); await startMic(); } }
+
+function updateMicBtn() {
+  const b = $('#vbMic');
+  b.classList.toggle('on', mic.on);
+  b.classList.toggle('warn', mic.on && !!view.micHost && !view.micHost.ok);
+  if (!mic.on) b.classList.remove('speaking');
+  b.title = mic.on
+    ? (view.micHost && !view.micHost.ok ? 'Mikrofon be – de a fő gépen nincs VB-CABLE' : 'Mikrofon be (a fő gépen „CABLE Output” néven érhető el) – kattints a kikapcsoláshoz')
+    : 'Mikrofonom küldése a fő gépre (ott mikrofonként jelenik meg)';
+}
+
+async function renderMicMenu() {
+  const m = $('#vbMicMenu');
+  m.innerHTML = '<div class="mm-title">Mikrofon</div><div class="mm-note">Eszközök keresése…</div>';
+  const list = await listMics(true);
+  m.innerHTML = '<div class="mm-title">Mikrofon</div>';
+  if (!list.length) { m.insertAdjacentHTML('beforeend', '<div class="mm-note">Nem található mikrofon ezen a gépen.</div>'); return; }
+  const cur = S.micId && list.some(d => d.deviceId === S.micId) ? S.micId : (list.find(d => d.deviceId === 'default') || list[0]).deviceId;
+  list.forEach((d, i) => {
+    const b = document.createElement('button');
+    b.textContent = micLabel(d, i); b.title = b.textContent;
+    b.className = d.deviceId === cur ? 'sel' : '';
+    b.onclick = async () => {
+      S.micId = d.deviceId === 'default' ? '' : d.deviceId; saveSettings(); syncMicSelect();
+      m.classList.add('hidden');
+      if (mic.on) await restartMic(); else await startMic();
+    };
+    m.appendChild(b);
+  });
+  const note = view.micHost ? (view.micHost.ok ? `A fő gépen: ${view.micHost.name} → „CABLE Output” mikrofon` : 'A fő gépen nincs VB-CABLE telepítve') : '';
+  if (note) m.insertAdjacentHTML('beforeend', `<div class="mm-note">${note.replace(/</g, '&lt;')}</div>`);
+}
+
+$('#vbMic').onclick = () => mic.on ? stopMic(true) : startMic();
+$('#vbMicDev').onclick = e => {
+  e.stopPropagation();
+  const m = $('#vbMicMenu');
+  if (m.classList.toggle('hidden')) return;
+  renderMicMenu();
+};
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#vbMicBox')) $('#vbMicMenu').classList.add('hidden'); });
+
+/* beállítások: saját mikrofon + a fő gép virtuális mikrofonjának állapota */
+async function syncMicSelect(unlock) {
+  const sel = $('#setMic');
+  const list = await listMics(unlock);
+  sel.innerHTML = '';
+  if (!list.some(d => d.deviceId === 'default')) sel.add(new Option('Alapértelmezett', ''));
+  list.forEach((d, i) => sel.add(new Option(micLabel(d, i), d.deviceId === 'default' ? '' : d.deviceId)));
+  sel.value = list.some(d => d.deviceId === S.micId) ? S.micId : '';
+}
+$('#setMic').onchange = e => { S.micId = e.target.value; saveSettings(); restartMic(); };
+$('#setMic').addEventListener('pointerdown', () => { if (![...$('#setMic').options].some(o => o.value && o.textContent && !/^Mikrofon \d+$/.test(o.textContent))) syncMicSelect(true); }, { once: true });
+if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', () => { syncMicSelect(false); if (!$('#vbMicMenu').classList.contains('hidden')) renderMicMenu(); });
+
+async function refreshMicHost() {
+  const st = await micHostStatus();
+  const box = $('#micHost');
+  box.classList.toggle('ok', !!st.device); box.classList.toggle('bad', !st.device);
+  $('#micHostText').textContent = st.device ? `Virtuális mikrofon: ${st.device}${st.running ? ' · élő' : ''}` : 'Nincs virtuális mikrofon (VB-CABLE)';
+  $('#micHostHint').textContent = st.device
+    ? 'Ha egy néző bekapcsolja a mikrofonját, a hangja itt a „CABLE Output” mikrofonon szól. Discordban, Teamsben, játékban ezt válaszd bemenetnek.'
+    : 'Hogy a nézők hangja mikrofonként jelenjen meg ezen a gépen, telepítsd az ingyenes VB-CABLE meghajtót (egyszeri, újraindítás után működik).';
+  $('#micInstall').classList.toggle('hidden', !!st.device);
+}
+$('#micInstall').onclick = () => api.openUrl('https://vb-audio.com/Cable/').catch(e => toast(String(e), 'bad'));
 FX.fillRange($('#vbVol'));
 let isFull = false;
 function setFullscreen(on) { isFull = on; document.body.classList.toggle('fullscreen', on); api.fullscreen(on); }
@@ -1024,6 +1239,7 @@ $$('.nav-btn').forEach((b, i) => b.onclick = () => {
   $('.nav-indicator').style.transform = `translateY(${i * 60}px)`;
   $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + b.dataset.view));
   // újraindítjuk a belépő animációkat
+  if (b.dataset.view === 'settings') { refreshMicHost(); syncMicSelect(false); }
   $$('#view-' + b.dataset.view + ' .reveal').forEach(el => { el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; });
 });
 
@@ -1047,6 +1263,7 @@ function bindSettings() {
     else eng.value = S.engine;
     eng.onchange = () => { S.engine = eng.value; saveSettings(); if (host.srcs.length) toast('A rögzítő motor a következő megosztáskor vált'); };
   }
+  syncMicSelect(false); refreshMicHost();
   const rng = (id, out, key, fmt) => {
     const el = $(id); el.value = S[key]; $(out).textContent = fmt(S[key]); FX.fillRange(el);
     el.oninput = () => { S[key] = +el.value; $(out).textContent = fmt(S[key]); };

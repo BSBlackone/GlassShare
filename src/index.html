@@ -130,6 +130,14 @@
           <h3>Hang</h3>
           <div class="field"><label for="setAudioBr">Hang bitráta <output id="audioBrOut"></output></label>
             <input type="range" id="setAudioBr" min="64" max="510" step="2"></div>
+          <h3>Mikrofon</h3>
+          <div class="field"><label for="setMic">Saját mikrofon (nézőként ezt küldöd)</label>
+            <select id="setMic"><option value="">Alapértelmezett</option></select></div>
+          <div class="mic-host" id="micHost">
+            <div class="mic-host-row"><i class="dot"></i><span id="micHostText">Virtuális mikrofon ellenőrzése…</span></div>
+            <p class="hint" id="micHostHint"></p>
+            <button class="btn ghost hidden" id="micInstall">VB-CABLE letöltése</button>
+          </div>
           <h3>Hálózat</h3>
           <div class="field"><label for="setServer">Jelzőszerver címe</label>
             <input id="setServer" spellcheck="false" placeholder="wss://sajat-szerver.hu"></div>
@@ -173,6 +181,11 @@
     <button class="vb-btn ctl" id="vbCtl" title="Távvezérlés be/ki (Ctrl+Alt+Q)"><svg viewBox="0 0 24 24"><path d="M5 3l14 7-6 2-2 6-6-15Z"/></svg><span>Vezérlés</span></button>
     <button class="vb-btn" id="vbWin" title="Windows gomb küldése"><svg viewBox="0 0 24 24"><path d="M3 5.5 10.5 4.5v7H3zM12 4.3 21 3v8.5h-9zM3 12.5h7.5v7L3 18.5zM12 12.5h9V21l-9-1.3z"/></svg></button>
     <button class="vb-btn" id="vbStats" title="Statisztika"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></button>
+    <div class="vb-mic" id="vbMicBox">
+      <button class="vb-btn" id="vbMic" title="Mikrofonom küldése a fő gépre (ott mikrofonként jelenik meg)"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg></button>
+      <button class="vb-btn vb-caret" id="vbMicDev" title="Mikrofon kiválasztása"><svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
+      <div class="vb-menu glass hidden" id="vbMicMenu"></div>
+    </div>
     <div class="vb-volume">
       <button class="vb-btn" id="vbMute" title="Némítás"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg></button>
       <input type="range" id="vbVol" min="0" max="1" step="0.01" value="1">
